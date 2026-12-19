@@ -22,4 +22,3 @@ npm test
 10. **Safe edge cases:** Tests zero requests, missing catalog models, and percentage clamping (`180%`, `-20%`).
 11. **AI extraction validation (valid & invalid):** Tests dynamic instruction generation with live models + 16 tasks, preserves missing `null` fields, rejects malformed/negative JSON, and clears hallucinated `modelId`s.
 12. **Public report privacy:** Confirms `serializePublicReport` strips `email`, `companyName`, `role`, `spendingBand`, and `leads`.
-13. **XSS-safe email export:** Confirms `buildReportEmailExport` escapes HTML tags, prevents CRLF header injection in `.eml` drafts, and builds valid `mailto:` URLs.

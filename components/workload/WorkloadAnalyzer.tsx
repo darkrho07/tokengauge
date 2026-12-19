@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useFieldArray, useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -20,15 +20,12 @@ import type {
   ModelCatalogEntry,
   ProviderId,
   PublicReportPayload,
-  TaskType,
   WorkloadInput,
 } from '@/types/tokengauge';
 import {
   ALL_TASK_TYPES,
   QUALITY_REQUIREMENT_LABELS,
-  TASK_TYPE_DESCRIPTIONS,
   TASK_TYPE_LABELS,
-  getModelsByProvider,
   pickDynamicSampleWorkloads,
 } from '@/lib/models/catalog';
 import { workloadInputSchema } from '@/lib/validation/schemas';
@@ -81,16 +78,31 @@ export function WorkloadAnalyzer({ initialCatalog }: WorkloadAnalyzerProps) {
   const [hydrated, setHydrated] = useState(false);
   const [modelSearches, setModelSearches] = useState<Record<string, string>>({});
 
-  // Natural-language intake state
+  // Optional plain-English intake state (collapsed by default)
   const [nlText, setNlText] = useState('');
   const [extracting, setExtracting] = useState(false);
   const [extractError, setExtractError] = useState<string | null>(null);
   const [extractDraft, setExtractDraft] = useState<ExtractedWorkloadDraft | null>(null);
 
-  // Submission / report preview state
+  // Submission / active report state
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [activeReport, setActiveReport] = useState<PublicReportPayload | null>(null);
+
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Memoized O(1) indexes for fast provider/model lookups across 350+ models
+  const { modelsByProvider, modelById } = useMemo(() => {
+    const byProvider = new Map<string, ModelCatalogEntry[]>();
+    const byId = new Map<string, ModelCatalogEntry>();
+    for (const m of catalog.models) {
+      byId.set(m.modelId, m);
+      const list = byProvider.get(m.provider);
+      if (list) list.push(m);
+      else byProvider.set(m.provider, [m]);
+    }
+    return { modelsByProvider: byProvider, modelById: byId };
+  }, [catalog.models]);
 
   const form = useForm<FormValues>({
     resolver: zodResolver(formSchema),
@@ -105,14 +117,7 @@ export function WorkloadAnalyzer({ initialCatalog }: WorkloadAnalyzerProps) {
     name: 'workloads',
   });
 
-  const liveExamplePrompt = useMemo(() => {
-    const sample = pickDynamicSampleWorkloads(catalog.models)[0];
-    if (!sample) return 'Describe your model, monthly request volume, average input/output tokens, task type, and whether requests can wait 24 hours.';
-    const model = catalog.models.find((m) => m.modelId === sample.modelId);
-    return `We run a ${TASK_TYPE_LABELS[sample.taskType].toLowerCase()} workload on ${model?.providerName ?? sample.provider} ${model?.displayName ?? sample.modelId} with about ${sample.monthlyRequests.toLocaleString()} requests per month, averaging ${sample.avgInputTokens.toLocaleString()} input tokens and ${sample.avgOutputTokens.toLocaleString()} output tokens. Roughly ${sample.repeatedPrefixPct}% of input is a repeated system prompt. Good enough quality is fine.`;
-  }, [catalog.models]);
-
-  // Restore unfinished form draft from localStorage once on mount (only keeping valid live model IDs or letting user review)
+  // Restore draft once on mount
   useEffect(() => {
     try {
       const saved = window.localStorage.getItem(STORAGE_KEY);
@@ -130,17 +135,23 @@ export function WorkloadAnalyzer({ initialCatalog }: WorkloadAnalyzerProps) {
     }
   }, [form]);
 
-  // Persist changes to localStorage
+  // Debounced localStorage autosave so typing stays snappy
   useEffect(() => {
     if (!hydrated) return;
     const subscription = form.watch((value) => {
-      try {
-        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(value));
-      } catch {
-        // Ignore quota errors
-      }
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = setTimeout(() => {
+        try {
+          window.localStorage.setItem(STORAGE_KEY, JSON.stringify(value));
+        } catch {
+          // Ignore quota errors
+        }
+      }, 300);
     });
-    return () => subscription.unsubscribe();
+    return () => {
+      subscription.unsubscribe();
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    };
   }, [form, hydrated]);
 
   async function handleRefreshCatalog() {
@@ -150,7 +161,6 @@ export function WorkloadAnalyzer({ initialCatalog }: WorkloadAnalyzerProps) {
       const data = (await res.json()) as LiveCatalogResponse;
       if (res.ok && data.ok && data.models.length > 0) {
         setCatalog(data);
-        // If form had empty provider/model because initial fetch failed, seed it cleanly
         const currentRows = form.getValues('workloads');
         if (currentRows.length === 1 && !currentRows[0].modelId) {
           form.reset({ workloads: [makeDefaultWorkload(data.models, 1)] });
@@ -165,7 +175,7 @@ export function WorkloadAnalyzer({ initialCatalog }: WorkloadAnalyzerProps) {
 
   async function handleExtract() {
     if (!nlText.trim()) {
-      setExtractError('Paste or type a short description of your LLM workload first.');
+      setExtractError('Enter a workload description first.');
       return;
     }
     setExtracting(true);
@@ -183,17 +193,12 @@ export function WorkloadAnalyzer({ initialCatalog }: WorkloadAnalyzerProps) {
         message?: string;
       };
       if (!res.ok || !json.ok || !json.draft) {
-        setExtractError(
-          json.message ??
-            'AI extraction is unavailable right now. Continue by filling in the manual form below.'
-        );
+        setExtractError(json.message ?? 'Extraction unavailable. Use the form below.');
       } else {
         setExtractDraft(json.draft);
       }
     } catch {
-      setExtractError(
-        'Could not reach the extraction endpoint. Continue with the manual form below.'
-      );
+      setExtractError('Could not reach extraction endpoint.');
     } finally {
       setExtracting(false);
     }
@@ -202,19 +207,19 @@ export function WorkloadAnalyzer({ initialCatalog }: WorkloadAnalyzerProps) {
   function applyExtractedDraft() {
     if (!extractDraft) return;
     const matchedModel = extractDraft.modelId
-      ? catalog.models.find((m) => m.modelId === extractDraft.modelId)
+      ? modelById.get(extractDraft.modelId)
       : undefined;
     const fallbackProvider: ProviderId =
       matchedModel?.provider ??
       extractDraft.provider ??
       catalog.providers[0]?.id ??
       'openai';
-    const providerModels = getModelsByProvider(catalog.models, fallbackProvider);
+    const providerModels = modelsByProvider.get(fallbackProvider) ?? [];
     const modelId = matchedModel?.modelId ?? providerModels[0]?.modelId ?? '';
 
     append({
       id: `wl-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      name: extractDraft.name || 'Extracted workload (review)',
+      name: extractDraft.name || 'Extracted workload',
       provider: fallbackProvider,
       modelId,
       monthlyRequests: extractDraft.monthlyRequests ?? 0,
@@ -295,9 +300,7 @@ export function WorkloadAnalyzer({ initialCatalog }: WorkloadAnalyzerProps) {
       }
 
       if (catalog.models.length === 0) {
-        setSubmitError(
-          json.message ?? 'Live model pricing is unavailable right now. Retry refreshing prices.'
-        );
+        setSubmitError(json.message ?? 'Live pricing unavailable.');
         return;
       }
 
@@ -324,10 +327,9 @@ export function WorkloadAnalyzer({ initialCatalog }: WorkloadAnalyzerProps) {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch {
       if (catalog.models.length === 0) {
-        setSubmitError('Could not load live pricing data. Check your connection and try again.');
+        setSubmitError('Live pricing unavailable.');
         return;
       }
-      setSubmitError('Could not contact server, so we calculated your report locally using the live pricing feed.');
       const localReport = generateCostReport(values.workloads, catalog.models, {
         includeCommittedCapacity: false,
         reportId: 'local-preview',
@@ -351,31 +353,25 @@ export function WorkloadAnalyzer({ initialCatalog }: WorkloadAnalyzerProps) {
 
   if (activeReport) {
     return (
-      <div className="space-y-4">
-        {submitError && (
-          <div className="rounded-md border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">
-            {submitError}
-          </div>
-        )}
-        <ReportView
-          payload={activeReport}
-          onEditWorkloads={() => setActiveReport(null)}
-        />
-      </div>
+      <ReportView
+        payload={activeReport}
+        onEditWorkloads={() => setActiveReport(null)}
+      />
     );
   }
 
   return (
-    <div className="space-y-8">
-      <div className="flex flex-col gap-4 border-b border-slate-200 pb-6 sm:flex-row sm:items-end sm:justify-between">
+    <div className="space-y-6">
+      {/* Compact header */}
+      <div className="flex flex-col gap-3 border-b border-slate-200 pb-5 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-slate-900 sm:text-3xl">
-            Analyze your LLM workloads
+          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
+            Cost Analyzer
           </h1>
-          <p className="mt-1.5 text-sm text-slate-600">
+          <p className="mt-0.5 text-xs text-slate-500">
             {catalog.ok
-              ? `Live catalog loaded: ${catalog.totalModels} models across ${catalog.totalProviders} providers from OpenRouter API (checked ${catalog.fetchedAt.slice(0, 10)}).`
-              : 'Live model pricing feed could not be reached right now.'}
+              ? `${catalog.totalModels} models · ${catalog.totalProviders} providers · ${catalog.fetchedAt.slice(0, 10)}`
+              : 'Live pricing unavailable'}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -383,23 +379,23 @@ export function WorkloadAnalyzer({ initialCatalog }: WorkloadAnalyzerProps) {
             type="button"
             onClick={handleRefreshCatalog}
             disabled={refreshingCatalog}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2942] whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${refreshingCatalog ? 'animate-spin' : ''}`} />
-            {refreshingCatalog ? 'Refreshing…' : 'Refresh prices'}
+            Refresh
           </button>
           <button
             type="button"
             onClick={handleLoadSample}
             disabled={!catalog.ok || catalog.models.length === 0}
-            className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2942] whitespace-nowrap"
+            className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
           >
-            Load live example
+            Load example
           </button>
           <button
             type="button"
             onClick={handleReset}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2942] whitespace-nowrap"
+            className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
           >
             <RotateCcw className="h-3.5 w-3.5" />
             Reset
@@ -408,140 +404,20 @@ export function WorkloadAnalyzer({ initialCatalog }: WorkloadAnalyzerProps) {
       </div>
 
       {!catalog.ok && (
-        <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
-          {catalog.error ?? 'Unable to fetch live model pricing from the internet.'} Click &ldquo;Refresh prices&rdquo; to retry. We never substitute fabricated hardcoded prices.
+        <div role="alert" className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+          {catalog.error ?? 'Unable to load live model pricing.'}
         </div>
       )}
 
-      {/* Optional natural-language intake */}
-      <section className="rounded-lg border border-slate-200 bg-white p-6">
-        <div className="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:justify-between">
-          <h2 className="text-base font-semibold text-slate-900">
-            Option 1: Describe a workload in plain English (optional)
-          </h2>
-          <button
-            type="button"
-            onClick={() => setNlText(liveExamplePrompt)}
-            className="text-left text-xs font-medium text-[#0F2942] underline underline-offset-2 hover:text-[#173d61]"
-          >
-            Insert live example text
-          </button>
-        </div>
-        <p className="mt-1 text-xs text-slate-500">
-          AI extraction only drafts form fields—always review extracted values before calculating. Unknown numbers stay blank instead of being guessed.
-        </p>
-
-        <textarea
-          value={nlText}
-          onChange={(e) => setNlText(e.target.value)}
-          rows={3}
-          maxLength={2000}
-          placeholder="Example: We run invoice extraction on Claude or GPT with 100k requests/month, 2,000 input tokens and 250 output tokens..."
-          aria-label="Describe your LLM workload in plain English"
-          className="mt-3 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0F2942] focus:outline-none focus:ring-2 focus:ring-[#0F2942]/20"
-        />
-
-        <div className="mt-3 flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            onClick={handleExtract}
-            disabled={extracting}
-            className="inline-flex items-center justify-center rounded-md border border-[#0F2942] bg-white px-4 py-2 text-sm font-medium text-[#0F2942] hover:bg-slate-50 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2942]"
-          >
-            {extracting ? 'Extracting…' : 'Extract workload'}
-          </button>
-          <span className="text-xs text-slate-500">
-            {nlText.length}/2000 characters
-          </span>
-        </div>
-
-        {extractError && (
-          <div
-            role="alert"
-            className="mt-4 rounded-md border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700"
-          >
-            {extractError}
-          </div>
-        )}
-
-        {extractDraft && (
-          <div className="mt-4 rounded-md border border-slate-200 bg-slate-50 p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-sm font-medium text-slate-900">
-                Draft extracted — review before adding to the form
-              </p>
-              <button
-                type="button"
-                onClick={applyExtractedDraft}
-                className="rounded-md bg-[#0F2942] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#173d61]"
-              >
-                Add to workload form
-              </button>
-            </div>
-            <dl className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
-              <div>
-                <dt className="text-slate-500">Provider</dt>
-                <dd className="font-medium text-slate-900">{extractDraft.provider ?? 'Unknown'}</dd>
-              </div>
-              <div>
-                <dt className="text-slate-500">Model</dt>
-                <dd className="font-medium text-slate-900">{extractDraft.modelId ?? 'Unknown'}</dd>
-              </div>
-              <div>
-                <dt className="text-slate-500">Requests/mo</dt>
-                <dd className="font-mono font-medium text-slate-900 tabular-nums">
-                  {extractDraft.monthlyRequests ?? 'Missing'}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-slate-500">In / Out tokens</dt>
-                <dd className="font-mono font-medium text-slate-900 tabular-nums">
-                  {extractDraft.avgInputTokens ?? '?'} / {extractDraft.avgOutputTokens ?? '?'}
-                </dd>
-              </div>
-            </dl>
-            {extractDraft.inferredFields.length > 0 && (
-              <p className="text-xs text-slate-600">
-                Inferred fields: {extractDraft.inferredFields.join(', ')}.
-              </p>
-            )}
-            {extractDraft.missingFields.length > 0 && (
-              <p className="text-xs text-slate-600">
-                Missing fields (set to 0 until filled in): {extractDraft.missingFields.join(', ')}.
-              </p>
-            )}
-            {extractDraft.notes && (
-              <p className="text-xs text-slate-600">Note: {extractDraft.notes}</p>
-            )}
-          </div>
-        )}
-      </section>
-
-      {/* Manual multi-workload form */}
-      <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-6">
-        <div className="flex items-center justify-between">
-          <h2 className="text-base font-semibold text-slate-900">
-            Option 2: Workload entries ({fields.length})
-          </h2>
-          <button
-            type="button"
-            onClick={() => append(makeDefaultWorkload(catalog.models, fields.length + 1))}
-            disabled={catalog.models.length === 0}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2942]"
-          >
-            <Plus className="h-4 w-4" />
-            Add workload
-          </button>
-        </div>
-
-        <div className="space-y-5">
+      {/* Main workload form */}
+      <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-5">
+        <div className="space-y-4">
           {fields.map((field, index) => {
             const watchedProvider = form.watch(`workloads.${index}.provider`);
             const watchedModelId = form.watch(`workloads.${index}.modelId`);
-            const watchedTask = form.watch(`workloads.${index}.taskType`) as TaskType;
             const searchQuery = (modelSearches[field.id] ?? '').trim().toLowerCase();
 
-            const providerModels = getModelsByProvider(catalog.models, watchedProvider);
+            const providerModels = modelsByProvider.get(watchedProvider) ?? [];
             const filteredModels = searchQuery
               ? providerModels.filter(
                   (m) =>
@@ -550,8 +426,7 @@ export function WorkloadAnalyzer({ initialCatalog }: WorkloadAnalyzerProps) {
                 )
               : providerModels;
 
-            // Ensure currently selected model stays visible even while filtering
-            const selectedModel = catalog.models.find((m) => m.modelId === watchedModelId);
+            const selectedModel = modelById.get(watchedModelId);
             const dropdownModels =
               selectedModel &&
               selectedModel.provider === watchedProvider &&
@@ -564,9 +439,9 @@ export function WorkloadAnalyzer({ initialCatalog }: WorkloadAnalyzerProps) {
             return (
               <fieldset
                 key={field.id}
-                className="rounded-lg border border-slate-200 bg-white p-5 sm:p-6"
+                className="rounded-lg border border-slate-200 bg-white p-5"
               >
-                <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                <div className="mb-4 flex items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
                   <legend className="text-sm font-semibold text-slate-900">
                     Workload {index + 1}
                   </legend>
@@ -574,7 +449,7 @@ export function WorkloadAnalyzer({ initialCatalog }: WorkloadAnalyzerProps) {
                     <button
                       type="button"
                       onClick={() => handleDuplicate(index)}
-                      className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                      className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100"
                     >
                       <Copy className="h-3.5 w-3.5" />
                       Duplicate
@@ -593,13 +468,9 @@ export function WorkloadAnalyzer({ initialCatalog }: WorkloadAnalyzerProps) {
                 </div>
 
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  {/* Name */}
                   <div>
-                    <label
-                      htmlFor={`wl-name-${index}`}
-                      className="block text-sm font-medium text-slate-700"
-                    >
-                      Workload name
+                    <label htmlFor={`wl-name-${index}`} className="block text-xs font-medium text-slate-700">
+                      Name
                     </label>
                     <input
                       id={`wl-name-${index}`}
@@ -612,20 +483,16 @@ export function WorkloadAnalyzer({ initialCatalog }: WorkloadAnalyzerProps) {
                     )}
                   </div>
 
-                  {/* Provider (all live providers!) */}
                   <div>
-                    <label
-                      htmlFor={`wl-provider-${index}`}
-                      className="block text-sm font-medium text-slate-700"
-                    >
-                      Provider ({catalog.totalProviders})
+                    <label htmlFor={`wl-provider-${index}`} className="block text-xs font-medium text-slate-700">
+                      Provider
                     </label>
                     <select
                       id={`wl-provider-${index}`}
                       {...form.register(`workloads.${index}.provider`, {
                         onChange: (e) => {
                           const nextProvider = e.target.value as ProviderId;
-                          const nextModels = getModelsByProvider(catalog.models, nextProvider);
+                          const nextModels = modelsByProvider.get(nextProvider) ?? [];
                           if (nextModels[0]) {
                             form.setValue(`workloads.${index}.modelId`, nextModels[0].modelId);
                           }
@@ -636,23 +503,19 @@ export function WorkloadAnalyzer({ initialCatalog }: WorkloadAnalyzerProps) {
                     >
                       {catalog.providers.map((p) => (
                         <option key={p.id} value={p.id}>
-                          {p.name} ({p.count})
+                          {p.name}
                         </option>
                       ))}
                     </select>
                   </div>
 
-                  {/* Model with search */}
                   <div>
-                    <label
-                      htmlFor={`wl-model-${index}`}
-                      className="block text-sm font-medium text-slate-700"
-                    >
-                      Model ({providerModels.length})
+                    <label htmlFor={`wl-model-${index}`} className="block text-xs font-medium text-slate-700">
+                      Model
                     </label>
-                    {providerModels.length > 8 && (
-                      <div className="relative mt-1 mb-1.5">
-                        <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
+                    {providerModels.length > 10 && (
+                      <div className="relative mt-1 mb-1">
+                        <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
                         <input
                           type="text"
                           value={modelSearches[field.id] ?? ''}
@@ -662,9 +525,9 @@ export function WorkloadAnalyzer({ initialCatalog }: WorkloadAnalyzerProps) {
                               [field.id]: e.target.value,
                             }))
                           }
-                          placeholder="Filter models…"
+                          placeholder="Filter…"
                           aria-label={`Filter models for workload ${index + 1}`}
-                          className="block w-full rounded-md border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#0F2942] focus:bg-white focus:outline-none"
+                          className="block w-full rounded-md border border-slate-200 bg-slate-50 py-1 pl-8 pr-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#0F2942] focus:bg-white focus:outline-none"
                         />
                       </div>
                     )}
@@ -681,24 +544,16 @@ export function WorkloadAnalyzer({ initialCatalog }: WorkloadAnalyzerProps) {
                       ))}
                     </select>
                     {selectedModel && (
-                      <p className="mt-1 text-xs text-slate-500 font-mono tabular-nums">
-                        {formatPerMillion(selectedModel.inputPerMillion)} in · {formatPerMillion(selectedModel.outputPerMillion)} out
-                        {selectedModel.contextLength > 0
-                          ? ` · ${Math.round(selectedModel.contextLength / 1000)}K ctx`
-                          : ''}
-                        {selectedModel.caching.supported ? ' · cache' : ''}
-                        {selectedModel.batch.supported ? ' · batch' : ''}
+                      <p className="mt-1 font-mono text-[11px] text-slate-500 tabular-nums">
+                        {formatPerMillion(selectedModel.inputPerMillion)} / {formatPerMillion(selectedModel.outputPerMillion)}
+                        {selectedModel.contextLength > 0 ? ` · ${Math.round(selectedModel.contextLength / 1000)}K` : ''}
                       </p>
                     )}
                   </div>
 
-                  {/* Monthly Requests */}
                   <div>
-                    <label
-                      htmlFor={`wl-req-${index}`}
-                      className="block text-sm font-medium text-slate-700"
-                    >
-                      Requests per month
+                    <label htmlFor={`wl-req-${index}`} className="block text-xs font-medium text-slate-700">
+                      Requests / mo
                     </label>
                     <input
                       id={`wl-req-${index}`}
@@ -711,19 +566,13 @@ export function WorkloadAnalyzer({ initialCatalog }: WorkloadAnalyzerProps) {
                       className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 tabular-nums focus:border-[#0F2942] focus:outline-none focus:ring-2 focus:ring-[#0F2942]/20"
                     />
                     {rowErrors?.monthlyRequests && (
-                      <p className="mt-1 text-xs text-red-700">
-                        {rowErrors.monthlyRequests.message}
-                      </p>
+                      <p className="mt-1 text-xs text-red-700">{rowErrors.monthlyRequests.message}</p>
                     )}
                   </div>
 
-                  {/* Avg input tokens */}
                   <div>
-                    <label
-                      htmlFor={`wl-in-${index}`}
-                      className="block text-sm font-medium text-slate-700"
-                    >
-                      Avg input tokens / request
+                    <label htmlFor={`wl-in-${index}`} className="block text-xs font-medium text-slate-700">
+                      Input tokens / req
                     </label>
                     <input
                       id={`wl-in-${index}`}
@@ -736,19 +585,13 @@ export function WorkloadAnalyzer({ initialCatalog }: WorkloadAnalyzerProps) {
                       className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 tabular-nums focus:border-[#0F2942] focus:outline-none focus:ring-2 focus:ring-[#0F2942]/20"
                     />
                     {rowErrors?.avgInputTokens && (
-                      <p className="mt-1 text-xs text-red-700">
-                        {rowErrors.avgInputTokens.message}
-                      </p>
+                      <p className="mt-1 text-xs text-red-700">{rowErrors.avgInputTokens.message}</p>
                     )}
                   </div>
 
-                  {/* Avg output tokens */}
                   <div>
-                    <label
-                      htmlFor={`wl-out-${index}`}
-                      className="block text-sm font-medium text-slate-700"
-                    >
-                      Avg output tokens / request
+                    <label htmlFor={`wl-out-${index}`} className="block text-xs font-medium text-slate-700">
+                      Output tokens / req
                     </label>
                     <input
                       id={`wl-out-${index}`}
@@ -761,19 +604,13 @@ export function WorkloadAnalyzer({ initialCatalog }: WorkloadAnalyzerProps) {
                       className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 tabular-nums focus:border-[#0F2942] focus:outline-none focus:ring-2 focus:ring-[#0F2942]/20"
                     />
                     {rowErrors?.avgOutputTokens && (
-                      <p className="mt-1 text-xs text-red-700">
-                        {rowErrors.avgOutputTokens.message}
-                      </p>
+                      <p className="mt-1 text-xs text-red-700">{rowErrors.avgOutputTokens.message}</p>
                     )}
                   </div>
 
-                  {/* Task type (all 16 options!) */}
                   <div>
-                    <label
-                      htmlFor={`wl-task-${index}`}
-                      className="block text-sm font-medium text-slate-700"
-                    >
-                      Task type ({ALL_TASK_TYPES.length} options)
+                    <label htmlFor={`wl-task-${index}`} className="block text-xs font-medium text-slate-700">
+                      Task
                     </label>
                     <select
                       id={`wl-task-${index}`}
@@ -786,18 +623,11 @@ export function WorkloadAnalyzer({ initialCatalog }: WorkloadAnalyzerProps) {
                         </option>
                       ))}
                     </select>
-                    <p className="mt-1 text-xs text-slate-500">
-                      {TASK_TYPE_DESCRIPTIONS[watchedTask]}
-                    </p>
                   </div>
 
-                  {/* Quality requirement */}
                   <div>
-                    <label
-                      htmlFor={`wl-quality-${index}`}
-                      className="block text-sm font-medium text-slate-700"
-                    >
-                      Quality requirement
+                    <label htmlFor={`wl-quality-${index}`} className="block text-xs font-medium text-slate-700">
+                      Quality bar
                     </label>
                     <select
                       id={`wl-quality-${index}`}
@@ -812,62 +642,39 @@ export function WorkloadAnalyzer({ initialCatalog }: WorkloadAnalyzerProps) {
                     </select>
                   </div>
 
-                  {/* Repeated prefix % */}
-                  <div>
-                    <label
-                      htmlFor={`wl-prefix-${index}`}
-                      className="block text-sm font-medium text-slate-700"
-                    >
-                      Repeated input prefix (%)
-                    </label>
-                    <input
-                      id={`wl-prefix-${index}`}
-                      type="number"
-                      min={0}
-                      max={100}
-                      step={1}
-                      {...form.register(`workloads.${index}.repeatedPrefixPct`, {
-                        valueAsNumber: true,
-                      })}
-                      className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 tabular-nums focus:border-[#0F2942] focus:outline-none focus:ring-2 focus:ring-[#0F2942]/20"
-                    />
-                    <p className="mt-1 text-xs text-slate-500">
-                      Shared system prompt or context eligible for caching.
-                    </p>
-                    {rowErrors?.repeatedPrefixPct && (
-                      <p className="mt-1 text-xs text-red-700">
-                        {rowErrors.repeatedPrefixPct.message}
-                      </p>
-                    )}
-                  </div>
-
-                  {/* Batch eligible % */}
-                  <div>
-                    <label
-                      htmlFor={`wl-batch-${index}`}
-                      className="block text-sm font-medium text-slate-700"
-                    >
-                      Can wait up to 24h (%)
-                    </label>
-                    <input
-                      id={`wl-batch-${index}`}
-                      type="number"
-                      min={0}
-                      max={100}
-                      step={1}
-                      {...form.register(`workloads.${index}.batchEligiblePct`, {
-                        valueAsNumber: true,
-                      })}
-                      className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 tabular-nums focus:border-[#0F2942] focus:outline-none focus:ring-2 focus:ring-[#0F2942]/20"
-                    />
-                    <p className="mt-1 text-xs text-slate-500">
-                      Share of requests eligible for async Batch API pricing.
-                    </p>
-                    {rowErrors?.batchEligiblePct && (
-                      <p className="mt-1 text-xs text-red-700">
-                        {rowErrors.batchEligiblePct.message}
-                      </p>
-                    )}
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label htmlFor={`wl-prefix-${index}`} className="block text-xs font-medium text-slate-700">
+                        Cached (%)
+                      </label>
+                      <input
+                        id={`wl-prefix-${index}`}
+                        type="number"
+                        min={0}
+                        max={100}
+                        step={1}
+                        {...form.register(`workloads.${index}.repeatedPrefixPct`, {
+                          valueAsNumber: true,
+                        })}
+                        className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 tabular-nums focus:border-[#0F2942] focus:outline-none focus:ring-2 focus:ring-[#0F2942]/20"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor={`wl-batch-${index}`} className="block text-xs font-medium text-slate-700">
+                        Batch 24h (%)
+                      </label>
+                      <input
+                        id={`wl-batch-${index}`}
+                        type="number"
+                        min={0}
+                        max={100}
+                        step={1}
+                        {...form.register(`workloads.${index}.batchEligiblePct`, {
+                          valueAsNumber: true,
+                        })}
+                        className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 tabular-nums focus:border-[#0F2942] focus:outline-none focus:ring-2 focus:ring-[#0F2942]/20"
+                      />
+                    </div>
                   </div>
                 </div>
               </fieldset>
@@ -881,20 +688,70 @@ export function WorkloadAnalyzer({ initialCatalog }: WorkloadAnalyzerProps) {
           </div>
         )}
 
-        <div className="flex flex-col gap-3 border-t border-slate-200 pt-6 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-xs text-slate-500">
-            Deterministic math using live OpenRouter pricing. No email required to see your report.
-          </p>
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+          <button
+            type="button"
+            onClick={() => append(makeDefaultWorkload(catalog.models, fields.length + 1))}
+            disabled={catalog.models.length === 0}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+          >
+            <Plus className="h-4 w-4" />
+            Add workload
+          </button>
+
           <button
             type="submit"
             disabled={submitting || catalog.models.length === 0}
-            className="inline-flex items-center justify-center gap-2 rounded-md bg-[#0F2942] px-6 py-2.5 text-sm font-medium text-white hover:bg-[#173d61] disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2942] focus-visible:ring-offset-2 whitespace-nowrap"
+            className="inline-flex items-center justify-center gap-2 rounded-md bg-[#0F2942] px-6 py-2.5 text-sm font-medium text-white hover:bg-[#173d61] disabled:opacity-60 whitespace-nowrap"
           >
             {submitting ? 'Calculating…' : 'Calculate savings'}
             <ArrowRight className="h-4 w-4" />
           </button>
         </div>
       </form>
+
+      {/* Optional AI draft collapsed so the calculator stays clean & fast */}
+      <details className="rounded-lg border border-slate-200 bg-white px-5 py-3">
+        <summary className="cursor-pointer text-sm font-medium text-slate-700 select-none">
+          Quick draft from plain English (optional)
+        </summary>
+        <div className="mt-3 space-y-3 border-t border-slate-100 pt-3">
+          <textarea
+            value={nlText}
+            onChange={(e) => setNlText(e.target.value)}
+            rows={2}
+            maxLength={2000}
+            placeholder="e.g. Support chat on GPT with 100k req/mo, 1,500 input and 300 output tokens..."
+            aria-label="Describe your LLM workload"
+            className="block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0F2942] focus:outline-none focus:ring-2 focus:ring-[#0F2942]/20"
+          />
+          <button
+            type="button"
+            onClick={handleExtract}
+            disabled={extracting}
+            className="rounded-md border border-[#0F2942] bg-white px-3.5 py-1.5 text-xs font-medium text-[#0F2942] hover:bg-slate-50 disabled:opacity-60"
+          >
+            {extracting ? 'Extracting…' : 'Extract draft'}
+          </button>
+          {extractError && (
+            <p role="alert" className="text-xs text-slate-600">{extractError}</p>
+          )}
+          {extractDraft && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-slate-50 px-3 py-2 text-xs">
+              <span className="text-slate-700">
+                {extractDraft.provider ?? '?'} / {extractDraft.modelId ?? '?'} · {extractDraft.monthlyRequests ?? '?'} req/mo
+              </span>
+              <button
+                type="button"
+                onClick={applyExtractedDraft}
+                className="rounded bg-[#0F2942] px-2.5 py-1 font-medium text-white hover:bg-[#173d61]"
+              >
+                Add row
+              </button>
+            </div>
+          )}
+        </div>
+      </details>
     </div>
   );
 }

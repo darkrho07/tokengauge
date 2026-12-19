@@ -4,32 +4,25 @@ import { OPENROUTER_MODELS_URL } from '@/lib/models/catalog';
 export function Footer() {
   return (
     <footer className="border-t border-slate-200 bg-white">
-      <div className="mx-auto flex max-w-6xl flex-col gap-4 px-4 py-10 text-sm text-slate-500 sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
-        <div>
-          <p className="font-medium text-slate-800">TokenGauge</p>
-          <p className="mt-1 text-xs text-slate-500">
-            Live pricing sourced from{' '}
-            <a
-              href={OPENROUTER_MODELS_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="underline underline-offset-2 hover:text-slate-700"
-            >
-              OpenRouter Models API
-            </a>
-            . Estimates are not guaranteed savings.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-6 text-sm">
+      <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-4 px-4 py-6 text-xs text-slate-500 sm:px-6 lg:px-8">
+        <span>
+          TokenGauge · Live prices:{' '}
+          <a
+            href={OPENROUTER_MODELS_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="underline underline-offset-2 hover:text-slate-700"
+          >
+            OpenRouter API
+          </a>
+        </span>
+        <div className="flex items-center gap-5">
           <Link href="/analyze" className="hover:text-slate-900 transition-colors">
-            Calculator
+            Analyzer
           </Link>
           <Link href="/report/preview" className="hover:text-slate-900 transition-colors">
-            Sample report
+            Sample
           </Link>
-          <a href="#faq" className="hover:text-slate-900 transition-colors">
-            FAQ
-          </a>
         </div>
       </div>
     </footer>

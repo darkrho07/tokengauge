@@ -43,31 +43,26 @@ export default async function SharedReportPage({ params }: ReportPageProps) {
   return (
     <div className="flex min-h-screen flex-col bg-[#f8fafc]">
       <Navbar variant="app" />
-      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-10 sm:px-6 lg:px-8">
+      <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-8 sm:px-6 lg:px-8">
         {payload ? (
           <ReportView payload={payload} />
         ) : (
-          <div className="mx-auto max-w-xl rounded-lg border border-slate-200 bg-white p-8 text-center">
-            <h1 className="text-xl font-semibold text-slate-900">
-              Shared report not available
+          <div className="mx-auto max-w-md rounded-lg border border-slate-200 bg-white p-8 text-center">
+            <h1 className="text-lg font-semibold text-slate-900">
+              Report not found
             </h1>
-            <p className="mt-2 text-sm text-slate-600">
-              {isSupabaseConfigured()
-                ? 'We could not find a report with that ID. Double-check the link or run a new analysis.'
-                : 'Persistent shared links require optional Supabase configuration. You can run your own local analysis without any database setup.'}
-            </p>
-            <div className="mt-6 flex justify-center gap-3">
+            <div className="mt-5 flex justify-center gap-3">
               <Link
                 href="/analyze"
                 className="rounded-md bg-[#0F2942] px-4 py-2 text-sm font-medium text-white hover:bg-[#173d61]"
               >
-                Analyze my costs
+                Analyze costs
               </Link>
               <Link
                 href="/report/preview"
                 className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
               >
-                View sample report
+                Sample
               </Link>
             </div>
           </div>

@@ -98,15 +98,3 @@ export const saveReportRequestSchema = z.object({
   workloads: z.array(workloadInputSchema).min(1).max(20),
   includeCommittedCapacity: z.boolean().optional().default(false),
 });
-
-export const leadSubmissionSchema = z.object({
-  reportPublicId: z.string().min(6).max(80),
-  email: z.string().trim().email('Enter a valid email address').max(200),
-  companyName: z.string().trim().max(160).optional().or(z.literal('')),
-  role: z.string().trim().max(120).optional().or(z.literal('')),
-  spendingBand: z
-    .enum(['under_500', '500_to_2500', '2500_to_10000', 'over_10000', ''])
-    .optional(),
-  includeCommittedCapacity: z.boolean().optional().default(false),
-  workloads: z.array(workloadInputSchema).max(20).optional(),
-});

@@ -12,7 +12,6 @@ import {
   buildExtractionSystemInstruction,
   validateExtractedOutput,
 } from '@/lib/ai/extract-workload';
-import { buildReportEmailExport } from '@/lib/email/export';
 import { serializePublicReport } from '@/lib/reports/serialize';
 import type { WorkloadInput } from '@/types/tokengauge';
 
@@ -528,7 +527,7 @@ describe('AI extraction validation', () => {
   });
 });
 
-describe('Privacy, public report serialization & email export', () => {
+describe('Privacy & public report serialization', () => {
   it('8. excludes email, company, and private lead fields from public report output', () => {
     const report = generateCostReport([baseWorkload], CATALOG);
     const serialized = serializePublicReport({
@@ -552,28 +551,5 @@ describe('Privacy, public report serialization & email export', () => {
     expect(raw).not.toContain('leads');
     expect(serialized.publicId).toBe('pub_test_123');
     expect(serialized.report.totals.currentMonthlyCost).toBeCloseTo(1500, 6);
-  });
-
-  it('9. builds XSS-safe HTML, plain text, mailto URL, and RFC-2822 .eml drafts', () => {
-    const xssWorkload: WorkloadInput = {
-      ...baseWorkload,
-      name: '<script>alert("xss")</script> Ops',
-    };
-    const report = generateCostReport([xssWorkload], CATALOG);
-    const exported = buildReportEmailExport({
-      report,
-      includeCommitted: false,
-      shareUrl: 'https://tokengauge.example/report/abc',
-      recipientEmail: 'ops@example.com\r\nBcc:evil@example.com',
-    });
-
-    expect(exported.html).not.toContain('<script>');
-    expect(exported.html).toContain('&lt;script&gt;');
-    expect(exported.plainText).toContain('TokenGauge — LLM Cost Analysis Report');
-    expect(exported.mailtoUrl.startsWith('mailto:')).toBe(true);
-    expect(exported.eml).toContain('X-Unsent: 1');
-    expect(exported.eml).toContain('MIME-Version: 1.0');
-    // Header injection stripped
-    expect(exported.eml).not.toContain('ops@example.com\r\nBcc:');
   });
 });
