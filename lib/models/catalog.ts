@@ -1,23 +1,71 @@
-import { ModelCatalogEntry, ProviderId, TaskType, QualityRequirement, QualityRank } from '@/types/tokengauge';
+import type {
+  BatchPricing,
+  CachingPricing,
+  ModelCatalogEntry,
+  ModelTier,
+  ProviderId,
+  QualityRank,
+  QualityRequirement,
+  TaskType,
+} from '@/types/tokengauge';
 
-export const PRICING_VERSION = '2026-12-19';
+export const OPENROUTER_MODELS_URL = 'https://openrouter.ai/api/v1/models';
 
-export const PROVIDER_LABELS: Record<ProviderId, string> = {
-  openai: 'OpenAI',
-  anthropic: 'Anthropic',
-  google: 'Google Gemini',
-  mistral: 'Mistral AI',
-  deepseek: 'DeepSeek',
-  groq: 'Groq (Open-Weight)',
-};
+export const ALL_TASK_TYPES: TaskType[] = [
+  'chat',
+  'classification',
+  'extraction',
+  'summarization',
+  'code_generation',
+  'debugging',
+  'rag_qa',
+  'agentic',
+  'reasoning',
+  'translation',
+  'content_writing',
+  'moderation',
+  'sql_analytics',
+  'research',
+  'rewrite_editing',
+  'vision_multimodal',
+];
 
 export const TASK_TYPE_LABELS: Record<TaskType, string> = {
   chat: 'Chat / Customer Support',
-  classification: 'Classification / Extraction',
-  summarization: 'Summarization',
-  code_generation: 'Code Generation',
-  rag_qa: 'RAG / Q&A',
-  agentic: 'Agentic / Multi-step',
+  classification: 'Classification / Tagging',
+  extraction: 'Structured Data Extraction',
+  summarization: 'Summarization & Digests',
+  code_generation: 'Code Generation & Review',
+  debugging: 'Debugging & Root-Cause Analysis',
+  rag_qa: 'RAG / Document Q&A',
+  agentic: 'Agentic / Multi-step Tools',
+  reasoning: 'Deep Reasoning / Math / Logic',
+  translation: 'Translation & Localization',
+  content_writing: 'Content / Marketing Writing',
+  moderation: 'Content Moderation / Safety',
+  sql_analytics: 'SQL / Data Analysis',
+  research: 'Research & Synthesis',
+  rewrite_editing: 'Rewriting / Proofreading',
+  vision_multimodal: 'Vision / Image Analysis',
+};
+
+export const TASK_TYPE_DESCRIPTIONS: Record<TaskType, string> = {
+  chat: 'Interactive customer support, assistants, and Q&A conversations.',
+  classification: 'Intent routing, ticket triage, sentiment, and label tagging.',
+  extraction: 'Pulling typed JSON fields from forms, invoices, emails, or logs.',
+  summarization: 'Condensing meetings, articles, transcripts, or long documents.',
+  code_generation: 'Writing functions, tests, PR reviews, and refactoring code.',
+  debugging: 'Tracing stack traces, root causes, and multi-file regressions.',
+  rag_qa: 'Answering user questions grounded in retrieved knowledge chunks.',
+  agentic: 'Tool-calling loops, browser/API orchestration, and autonomous steps.',
+  reasoning: 'Hard logic puzzles, proofs, planning, and quantitative analysis.',
+  translation: 'Multilingual translation and tone-preserving localization.',
+  content_writing: 'Drafting blog posts, emails, landing copy, and product notes.',
+  moderation: 'Policy checks, spam filtering, and toxicity/safety screening.',
+  sql_analytics: 'Text-to-SQL, schema interpretation, and metric explanations.',
+  research: 'Multi-document synthesis, literature scans, and briefing memos.',
+  rewrite_editing: 'Grammar cleanup, tone adjustment, and concise copy edits.',
+  vision_multimodal: 'Reading screenshots, charts, receipts, diagrams, or photos.',
 };
 
 export const QUALITY_REQUIREMENT_LABELS: Record<QualityRequirement, string> = {
@@ -38,796 +86,492 @@ export const MIN_QUALITY_BY_REQUIREMENT: Record<QualityRequirement, QualityRank>
   cheapest_that_works: 1,
 };
 
+const PROVIDER_NAME_MAP: Record<string, string> = {
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
+  google: 'Google',
+  mistralai: 'Mistral AI',
+  deepseek: 'DeepSeek',
+  groq: 'Groq',
+  amazon: 'Amazon Bedrock',
+  'meta-llama': 'Meta Llama',
+  meta: 'Meta',
+  'x-ai': 'xAI',
+  cohere: 'Cohere',
+  perplexity: 'Perplexity',
+  qwen: 'Qwen (Alibaba)',
+  fireworks: 'Fireworks AI',
+  together: 'Together AI',
+  nvidia: 'NVIDIA',
+  microsoft: 'Microsoft',
+  'ibm-granite': 'IBM Granite',
+  moonshotai: 'Moonshot AI (Kimi)',
+  'z-ai': 'Z.ai (Zhipu GLM)',
+  minimax: 'MiniMax',
+  bytedance: 'ByteDance',
+  'bytedance-seed': 'ByteDance Seed',
+  baidu: 'Baidu',
+  tencent: 'Tencent',
+  stepfun: 'StepFun',
+  xiaomi: 'Xiaomi',
+  ai21: 'AI21 Labs',
+  upstage: 'Upstage',
+  writer: 'Writer',
+  nousresearch: 'Nous Research',
+  rekaai: 'Reka AI',
+  liquid: 'Liquid AI',
+  sakana: 'Sakana AI',
+  'prime-intellect': 'Prime Intellect',
+  openrouter: 'OpenRouter',
+  relace: 'Relace',
+  morph: 'Morph',
+  reflection: 'Reflection',
+  'aion-labs': 'Aion Labs',
+  'nex-agi': 'Nex AGI',
+  'inference-net': 'Inference.net',
+};
+
+export function formatProviderName(providerId: string): string {
+  const mapped = PROVIDER_NAME_MAP[providerId];
+  if (mapped) return mapped;
+  return providerId
+    .split(/[-_]/g)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
+}
+
 /**
- * Verified LLM pricing catalog (checked 2026-12-19).
- * Prices are USD per 1,000,000 tokens from official provider pricing pages.
- * Features that are unverified or unsupported are marked supported: false
- * rather than assumed zero-cost.
+ * Published provider Batch API & stacking rules verified from official docs on 2026-12-19.
+ * Used only when a live model does not carry its own explicit `:batch` pricing sibling.
  */
-export const MODEL_CATALOG: ModelCatalogEntry[] = [
-  // --- OpenAI ---
-  {
-    id: 'openai:gpt-4o',
-    provider: 'openai',
-    providerName: 'OpenAI',
-    modelId: 'gpt-4o',
-    displayName: 'GPT-4o',
-    tier: 'flagship',
-    inputPerMillion: 2.5,
-    outputPerMillion: 10.0,
-    caching: {
-      supported: true,
-      readMultiplier: 0.5,
-      writeMultiplier: 1.0,
-      cacheHitRatioAssumption: 0.85,
-      ruleSummary: 'Automatic prompt caching at 50% off repeated input tokens ($1.25/1M). No cache write fee.',
-    },
-    batch: {
-      supported: true,
-      discountFraction: 0.5,
-      stacksWithCaching: true,
-      ruleSummary: 'Batch API cuts input and output token prices by 50% for 24-hour async jobs.',
-    },
-    qualityByTask: {
-      chat: 3,
-      classification: 3,
-      summarization: 3,
-      code_generation: 3,
-      rag_qa: 3,
-      agentic: 3,
-    },
-    pricingUrl: 'https://openai.com/api/pricing/',
-    evidenceUrl: 'https://platform.openai.com/docs/models',
-    evidenceNote: 'Flagship multimodal model; positioned in OpenAI flagship tier for general reasoning and chat.',
-    lastChecked: '2026-12-19',
+const VERIFIED_PROVIDER_BATCH_POLICY: Record<
+  string,
+  { supported: boolean; discountFraction?: number; stacksWithCaching: boolean; note: string; url: string }
+> = {
+  openai: {
+    supported: true,
+    discountFraction: 0.5,
+    stacksWithCaching: true,
+    note: 'OpenAI Batch API cuts async 24h jobs by 50% (stacks with caching).',
+    url: 'https://openai.com/api/pricing/',
   },
-  {
-    id: 'openai:gpt-4.1',
-    provider: 'openai',
-    providerName: 'OpenAI',
-    modelId: 'gpt-4.1',
-    displayName: 'GPT-4.1',
-    tier: 'flagship',
-    inputPerMillion: 2.0,
-    outputPerMillion: 8.0,
-    caching: {
-      supported: true,
-      readMultiplier: 0.25,
-      writeMultiplier: 1.0,
-      cacheHitRatioAssumption: 0.85,
-      ruleSummary: 'Cached input tokens are discounted 75% ($0.50/1M). No cache write fee.',
-    },
-    batch: {
-      supported: true,
-      discountFraction: 0.5,
-      stacksWithCaching: true,
-      ruleSummary: 'Batch API offers 50% off standard input and output ($1.00 / $4.00 per 1M).',
-    },
-    qualityByTask: {
-      chat: 3,
-      classification: 3,
-      summarization: 3,
-      code_generation: 3,
-      rag_qa: 3,
-      agentic: 3,
-    },
-    pricingUrl: 'https://openai.com/api/pricing/',
-    evidenceUrl: 'https://platform.openai.com/docs/models',
-    evidenceNote: 'Long-context instruction-following flagship; lower base and cached input cost than GPT-4o.',
-    lastChecked: '2026-12-19',
+  anthropic: {
+    supported: true,
+    discountFraction: 0.5,
+    stacksWithCaching: true,
+    note: 'Anthropic Batch API cuts async jobs by 50% and stacks with prompt caching.',
+    url: 'https://claude.com/pricing',
   },
-  {
-    id: 'openai:gpt-4.1-mini',
-    provider: 'openai',
-    providerName: 'OpenAI',
-    modelId: 'gpt-4.1-mini',
-    displayName: 'GPT-4.1 mini',
-    tier: 'mid',
-    inputPerMillion: 0.4,
-    outputPerMillion: 1.6,
-    caching: {
-      supported: true,
-      readMultiplier: 0.25,
-      writeMultiplier: 1.0,
-      cacheHitRatioAssumption: 0.85,
-      ruleSummary: 'Cached input tokens billed at $0.10/1M (75% off standard input).',
-    },
-    batch: {
-      supported: true,
-      discountFraction: 0.5,
-      stacksWithCaching: true,
-      ruleSummary: 'Batch API cuts input and output prices by 50% ($0.20 / $0.80 per 1M).',
-    },
-    qualityByTask: {
-      chat: 2,
-      classification: 3,
-      summarization: 2,
-      code_generation: 2,
-      rag_qa: 2,
-      agentic: 2,
-    },
-    pricingUrl: 'https://openai.com/api/pricing/',
-    evidenceUrl: 'https://platform.openai.com/docs/models',
-    evidenceNote: 'Mid-tier balance of speed, cost, and instruction accuracy; strong fit for structured extraction.',
-    lastChecked: '2026-12-19',
+  google: {
+    supported: true,
+    discountFraction: 0.5,
+    stacksWithCaching: true,
+    note: 'Google Gemini Batch API cuts async 24h jobs by 50%.',
+    url: 'https://ai.google.dev/gemini-api/docs/pricing',
   },
-  {
-    id: 'openai:gpt-4o-mini',
-    provider: 'openai',
-    providerName: 'OpenAI',
-    modelId: 'gpt-4o-mini',
-    displayName: 'GPT-4o mini',
-    tier: 'small',
-    inputPerMillion: 0.15,
-    outputPerMillion: 0.6,
-    caching: {
-      supported: true,
-      readMultiplier: 0.5,
-      writeMultiplier: 1.0,
-      cacheHitRatioAssumption: 0.85,
-      ruleSummary: 'Cached input tokens billed at $0.075/1M (50% off standard input).',
-    },
-    batch: {
-      supported: true,
-      discountFraction: 0.5,
-      stacksWithCaching: true,
-      ruleSummary: 'Batch API cuts input and output prices by 50% ($0.075 / $0.30 per 1M).',
-    },
-    qualityByTask: {
-      chat: 2,
-      classification: 2,
-      summarization: 2,
-      code_generation: 1,
-      rag_qa: 2,
-      agentic: 1,
-    },
-    pricingUrl: 'https://openai.com/api/pricing/',
-    evidenceUrl: 'https://platform.openai.com/docs/models',
-    evidenceNote: 'Small high-volume model; trade-off is lower reliability on complex multi-step or coding tasks.',
-    lastChecked: '2026-12-19',
+  mistralai: {
+    supported: true,
+    discountFraction: 0.5,
+    stacksWithCaching: true,
+    note: 'Mistral Batch API cuts standard list prices by 50%.',
+    url: 'https://mistral.ai/pricing/',
   },
-  {
-    id: 'openai:gpt-4.1-nano',
-    provider: 'openai',
-    providerName: 'OpenAI',
-    modelId: 'gpt-4.1-nano',
-    displayName: 'GPT-4.1 nano',
-    tier: 'small',
-    inputPerMillion: 0.1,
-    outputPerMillion: 0.4,
-    caching: {
-      supported: true,
-      readMultiplier: 0.25,
-      writeMultiplier: 1.0,
-      cacheHitRatioAssumption: 0.85,
-      ruleSummary: 'Cached input tokens billed at $0.025/1M (75% off standard input).',
-    },
-    batch: {
-      supported: true,
-      discountFraction: 0.5,
-      stacksWithCaching: true,
-      ruleSummary: 'Batch API cuts input and output prices by 50% ($0.05 / $0.20 per 1M).',
-    },
-    qualityByTask: {
-      chat: 1,
-      classification: 2,
-      summarization: 1,
-      code_generation: 1,
-      rag_qa: 1,
-      agentic: 1,
-    },
-    pricingUrl: 'https://openai.com/api/pricing/',
-    evidenceUrl: 'https://platform.openai.com/docs/models',
-    evidenceNote: 'Smallest OpenAI 4.1 variant; best suited for simple classification, tagging, and routing.',
-    lastChecked: '2026-12-19',
+  amazon: {
+    supported: true,
+    discountFraction: 0.5,
+    stacksWithCaching: false,
+    note: 'AWS Bedrock Batch Inference offers 50% off; does not combine with prompt caching.',
+    url: 'https://aws.amazon.com/bedrock/pricing/',
   },
+  qwen: {
+    supported: true,
+    discountFraction: 0.5,
+    stacksWithCaching: false,
+    note: 'Alibaba DashScope Batch offers 50% off; mutually exclusive with Context Cache.',
+    url: 'https://www.alibabacloud.com/help/en/model-studio/batch-inference',
+  },
+  fireworks: {
+    supported: true,
+    discountFraction: 0.5,
+    stacksWithCaching: true,
+    note: 'Fireworks AI Batch offers 50% off serverless rates and stacks with caching.',
+    url: 'https://docs.fireworks.ai/guides/batch-inference',
+  },
+  groq: {
+    supported: true,
+    discountFraction: 0.5,
+    stacksWithCaching: false,
+    note: 'Groq Batch API offers 50% off async jobs; does not stack with prompt caching.',
+    url: 'https://groq.com/pricing',
+  },
+  'x-ai': {
+    supported: true,
+    discountFraction: 0.2,
+    stacksWithCaching: true,
+    note: 'xAI Batch API discounts select Grok models by up to 20%.',
+    url: 'https://docs.x.ai/docs/models',
+  },
+  moonshotai: {
+    supported: true,
+    discountFraction: 0.4,
+    stacksWithCaching: false,
+    note: 'Moonshot Kimi Batch API bills ~60% of standard rates (40% off).',
+    url: 'https://platform.moonshot.ai/',
+  },
+  deepseek: {
+    supported: false,
+    stacksWithCaching: false,
+    note: 'DeepSeek does not offer a dedicated 24-hour Batch API.',
+    url: 'https://api-docs.deepseek.com/quick_start/pricing',
+  },
+  cohere: {
+    supported: false,
+    stacksWithCaching: false,
+    note: 'Cohere does not offer a general text-generation Batch API discount.',
+    url: 'https://cohere.com/pricing',
+  },
+};
 
-  // --- Anthropic ---
-  {
-    id: 'anthropic:claude-opus-5.5',
-    provider: 'anthropic',
-    providerName: 'Anthropic',
-    modelId: 'claude-opus-5.5',
-    displayName: 'Claude Opus 5.5',
-    tier: 'flagship',
-    inputPerMillion: 4.0,
-    outputPerMillion: 20.0,
-    caching: {
-      supported: true,
-      readMultiplier: 0.05,
-      writeMultiplier: 1.25,
-      cacheHitRatioAssumption: 0.85,
-      ruleSummary: '5-min TTL cache write is 1.25x base input ($5.00/1M); cache reads are 0.05x ($0.20/1M).',
-    },
-    batch: {
-      supported: true,
-      discountFraction: 0.5,
-      stacksWithCaching: true,
-      ruleSummary: 'Batch API applies a 50% discount and stacks with prompt caching per Anthropic docs.',
-    },
-    qualityByTask: {
-      chat: 3,
-      classification: 3,
-      summarization: 3,
-      code_generation: 3,
-      rag_qa: 3,
-      agentic: 3,
-    },
-    pricingUrl: 'https://claude.com/pricing',
-    evidenceUrl: 'https://www.anthropic.com/pricing',
-    evidenceNote: 'Flagship Anthropic tier positioned for complex agents and software engineering.',
-    lastChecked: '2026-12-19',
-  },
-  {
-    id: 'anthropic:claude-sonnet-5.5',
-    provider: 'anthropic',
-    providerName: 'Anthropic',
-    modelId: 'claude-sonnet-5.5',
-    displayName: 'Claude Sonnet 5.5',
-    tier: 'flagship',
-    inputPerMillion: 2.0,
-    outputPerMillion: 10.0,
-    caching: {
-      supported: true,
-      readMultiplier: 0.05,
-      writeMultiplier: 1.25,
-      cacheHitRatioAssumption: 0.85,
-      ruleSummary: '5-min TTL cache write is 1.25x base input ($2.50/1M); cache reads are 0.05x ($0.10/1M).',
-    },
-    batch: {
-      supported: true,
-      discountFraction: 0.5,
-      stacksWithCaching: true,
-      ruleSummary: 'Batch API applies a 50% discount and stacks with prompt caching.',
-    },
-    qualityByTask: {
-      chat: 3,
-      classification: 3,
-      summarization: 3,
-      code_generation: 3,
-      rag_qa: 3,
-      agentic: 3,
-    },
-    pricingUrl: 'https://claude.com/pricing',
-    evidenceUrl: 'https://www.anthropic.com/pricing',
-    evidenceNote: 'Balanced speed and intelligence frontier model; half the token rate of Opus 5.5.',
-    lastChecked: '2026-12-19',
-  },
-  {
-    id: 'anthropic:claude-haiku-5.5',
-    provider: 'anthropic',
-    providerName: 'Anthropic',
-    modelId: 'claude-haiku-5.5',
-    displayName: 'Claude Haiku 5.5',
-    tier: 'small',
-    inputPerMillion: 0.1,
-    outputPerMillion: 0.5,
-    highContextTier: {
-      thresholdInputTokens: 100000,
-      inputPerMillion: 0.5,
-      outputPerMillion: 2.5,
-      note: 'Prompts exceeding 100K input tokens are billed at $0.50 input / $2.50 output per 1M.',
-    },
-    caching: {
-      supported: true,
-      readMultiplier: 0.1,
-      writeMultiplier: 1.25,
-      cacheHitRatioAssumption: 0.85,
-      ruleSummary: '5-min TTL cache write is 1.25x base input; cache reads are 0.10x ($0.01/1M for <=100K prompts).',
-    },
-    batch: {
-      supported: true,
-      discountFraction: 0.5,
-      stacksWithCaching: true,
-      ruleSummary: 'Batch API applies a 50% discount and stacks with prompt caching.',
-    },
-    qualityByTask: {
-      chat: 2,
-      classification: 2,
-      summarization: 2,
-      code_generation: 1,
-      rag_qa: 2,
-      agentic: 1,
-    },
-    pricingUrl: 'https://claude.com/pricing',
-    evidenceUrl: 'https://www.anthropic.com/pricing',
-    evidenceNote: 'Fast, low-cost Claude model for high-volume tasks. Verify quality before migrating complex agent loops.',
-    lastChecked: '2026-12-19',
-  },
+export interface RawOpenRouterModel {
+  id: string;
+  name?: string;
+  description?: string;
+  context_length?: number;
+  is_open_weight?: boolean;
+  architecture?: {
+    modality?: string;
+    input_modalities?: string[];
+    output_modalities?: string[];
+  };
+  pricing?: {
+    prompt?: string | number;
+    completion?: string | number;
+    input_cache_read?: string | number;
+    input_cache_write?: string | number;
+  };
+  top_provider?: {
+    context_length?: number;
+    max_completion_tokens?: number;
+  };
+  supported_parameters?: string[];
+}
 
-  // --- Google Gemini ---
-  {
-    id: 'google:gemini-2.5-pro',
-    provider: 'google',
-    providerName: 'Google Gemini',
-    modelId: 'gemini-2.5-pro',
-    displayName: 'Gemini 2.5 Pro',
-    tier: 'flagship',
-    inputPerMillion: 1.25,
-    outputPerMillion: 10.0,
-    highContextTier: {
-      thresholdInputTokens: 200000,
-      inputPerMillion: 2.5,
-      outputPerMillion: 15.0,
-      note: 'Prompts over 200K input tokens are billed at $2.50 input / $15.00 output per 1M.',
-    },
-    caching: {
-      supported: true,
-      readMultiplier: 0.1,
-      writeMultiplier: 1.0,
-      cacheHitRatioAssumption: 0.85,
-      ruleSummary: 'Context caching read is 90% off base input ($0.125/1M). Storage fees excluded from estimate.',
-    },
-    batch: {
-      supported: true,
-      discountFraction: 0.5,
-      stacksWithCaching: true,
-      ruleSummary: 'Batch API offers 50% off standard input and output for 24-hour async jobs.',
-    },
-    qualityByTask: {
-      chat: 3,
-      classification: 3,
-      summarization: 3,
-      code_generation: 3,
-      rag_qa: 3,
-      agentic: 3,
-    },
-    pricingUrl: 'https://ai.google.dev/gemini-api/docs/pricing',
-    evidenceUrl: 'https://ai.google.dev/gemini-api/docs/pricing',
-    evidenceNote: 'Frontier reasoning model. Note: explicit cache storage incurs prorated token-hour fees not modeled here.',
-    lastChecked: '2026-12-19',
-  },
-  {
-    id: 'google:gemini-2.5-flash',
-    provider: 'google',
-    providerName: 'Google Gemini',
-    modelId: 'gemini-2.5-flash',
-    displayName: 'Gemini 2.5 Flash',
-    tier: 'mid',
-    inputPerMillion: 0.3,
-    outputPerMillion: 2.5,
-    caching: {
-      supported: true,
-      readMultiplier: 0.1,
-      writeMultiplier: 1.0,
-      cacheHitRatioAssumption: 0.85,
-      ruleSummary: 'Context caching read is 90% off base input ($0.03/1M). Storage fees excluded from estimate.',
-    },
-    batch: {
-      supported: true,
-      discountFraction: 0.5,
-      stacksWithCaching: true,
-      ruleSummary: 'Batch API offers 50% off standard input and output for 24-hour async jobs.',
-    },
-    qualityByTask: {
-      chat: 2,
-      classification: 3,
-      summarization: 2,
-      code_generation: 2,
-      rag_qa: 2,
-      agentic: 2,
-    },
-    pricingUrl: 'https://ai.google.dev/gemini-api/docs/pricing',
-    evidenceUrl: 'https://ai.google.dev/gemini-api/docs/pricing',
-    evidenceNote: 'Mid-tier speed/cost model (text/image/video rate). Output pricing includes thinking tokens when enabled.',
-    lastChecked: '2026-12-19',
-  },
-  {
-    id: 'google:gemini-2.5-flash-lite',
-    provider: 'google',
-    providerName: 'Google Gemini',
-    modelId: 'gemini-2.5-flash-lite',
-    displayName: 'Gemini 2.5 Flash-Lite',
-    tier: 'small',
-    inputPerMillion: 0.1,
-    outputPerMillion: 0.4,
-    caching: {
-      supported: true,
-      readMultiplier: 0.1,
-      writeMultiplier: 1.0,
-      cacheHitRatioAssumption: 0.85,
-      ruleSummary: 'Context caching read is 90% off base input ($0.01/1M). Storage fees excluded from estimate.',
-    },
-    batch: {
-      supported: true,
-      discountFraction: 0.5,
-      stacksWithCaching: true,
-      ruleSummary: 'Batch API offers 50% off standard input and output for 24-hour async jobs.',
-    },
-    qualityByTask: {
-      chat: 2,
-      classification: 2,
-      summarization: 2,
-      code_generation: 1,
-      rag_qa: 1,
-      agentic: 1,
-    },
-    pricingUrl: 'https://ai.google.dev/gemini-api/docs/pricing',
-    evidenceUrl: 'https://ai.google.dev/gemini-api/docs/pricing',
-    evidenceNote: 'Cost-optimized lightweight Gemini model for high-volume classification and short Q&A.',
-    lastChecked: '2026-12-19',
-  },
+function toPerMillion(raw: string | number | undefined): number | null {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num < 0) return null;
+  return num * 1_000_000;
+}
 
-  // --- Mistral AI ---
-  {
-    id: 'mistral:mistral-medium-3.5',
-    provider: 'mistral',
-    providerName: 'Mistral AI',
-    modelId: 'mistral-medium-3.5',
-    displayName: 'Mistral Medium 3.5',
-    tier: 'mid',
-    inputPerMillion: 1.5,
-    outputPerMillion: 7.5,
-    caching: {
-      supported: true,
-      readMultiplier: 0.1,
-      writeMultiplier: 1.0,
-      cacheHitRatioAssumption: 0.85,
-      ruleSummary: 'Prompt caching billed at ~10% of standard input rate per Mistral platform docs.',
-    },
-    batch: {
-      supported: true,
-      discountFraction: 0.5,
-      stacksWithCaching: true,
-      ruleSummary: 'Batch API cuts standard list prices by 50% for asynchronous processing.',
-    },
-    qualityByTask: {
-      chat: 2,
-      classification: 3,
-      summarization: 2,
-      code_generation: 2,
-      rag_qa: 2,
-      agentic: 2,
-    },
-    pricingUrl: 'https://mistral.ai/pricing/',
-    evidenceUrl: 'https://mistral.ai/pricing/',
-    evidenceNote: 'Mid/balanced Mistral API model. EU regional endpoints incur a +10% surcharge not modeled here.',
-    lastChecked: '2026-12-19',
-  },
-  {
-    id: 'mistral:mistral-large-3',
-    provider: 'mistral',
-    providerName: 'Mistral AI',
-    modelId: 'mistral-large-3',
-    displayName: 'Mistral Large 3',
-    tier: 'flagship',
-    inputPerMillion: 0.5,
-    outputPerMillion: 1.5,
-    caching: {
-      supported: true,
-      readMultiplier: 0.1,
-      writeMultiplier: 1.0,
-      cacheHitRatioAssumption: 0.85,
-      ruleSummary: 'Prompt caching billed at ~10% of standard input rate ($0.05/1M).',
-    },
-    batch: {
-      supported: true,
-      discountFraction: 0.5,
-      stacksWithCaching: true,
-      ruleSummary: 'Batch API cuts standard list prices by 50%.',
-    },
-    qualityByTask: {
-      chat: 2,
-      classification: 3,
-      summarization: 2,
-      code_generation: 2,
-      rag_qa: 2,
-      agentic: 2,
-    },
-    pricingUrl: 'https://mistral.ai/pricing/',
-    evidenceUrl: 'https://mistral.ai/pricing/',
-    evidenceNote: 'Prior-generation Large model priced aggressively; placed at mid-tier quality conservatively vs latest frontier models.',
-    lastChecked: '2026-12-19',
-  },
-  {
-    id: 'mistral:mistral-small-4',
-    provider: 'mistral',
-    providerName: 'Mistral AI',
-    modelId: 'mistral-small-4',
-    displayName: 'Mistral Small 4',
-    tier: 'small',
-    inputPerMillion: 0.15,
-    outputPerMillion: 0.6,
-    caching: {
-      supported: true,
-      readMultiplier: 0.1,
-      writeMultiplier: 1.0,
-      cacheHitRatioAssumption: 0.85,
-      ruleSummary: 'Prompt caching billed at ~10% of standard input rate ($0.015/1M).',
-    },
-    batch: {
-      supported: true,
-      discountFraction: 0.5,
-      stacksWithCaching: true,
-      ruleSummary: 'Batch API cuts standard list prices by 50%.',
-    },
-    qualityByTask: {
-      chat: 2,
-      classification: 2,
-      summarization: 2,
-      code_generation: 1,
-      rag_qa: 2,
-      agentic: 1,
-    },
-    pricingUrl: 'https://mistral.ai/pricing/',
-    evidenceUrl: 'https://mistral.ai/pricing/',
-    evidenceNote: 'Small economical Mistral model suitable for routine chat, classification, and RAG synthesis.',
-    lastChecked: '2026-12-19',
-  },
-  {
-    id: 'mistral:ministral-3-8b',
-    provider: 'mistral',
-    providerName: 'Mistral AI',
-    modelId: 'ministral-3-8b',
-    displayName: 'Ministral 3 (8B)',
-    tier: 'small',
-    inputPerMillion: 0.15,
-    outputPerMillion: 0.15,
-    caching: {
-      supported: false,
-      ruleSummary: 'Caching pricing not individually verified for this edge tier; treated as unavailable.',
-    },
-    batch: {
-      supported: false,
-      stacksWithCaching: false,
-      ruleSummary: 'Batch discount not verified for this edge tier; treated as unavailable.',
-    },
-    qualityByTask: {
-      chat: 1,
-      classification: 1,
-      summarization: 1,
-      code_generation: 1,
-      rag_qa: 1,
-      agentic: 1,
-    },
-    pricingUrl: 'https://mistral.ai/pricing/',
-    evidenceUrl: 'https://mistral.ai/pricing/',
-    evidenceNote: 'Lightweight 8B edge model with very low output cost; best for simple extraction or labeling.',
-    lastChecked: '2026-12-19',
-  },
+function deriveTier(inputPerMillion: number, outputPerMillion: number): ModelTier {
+  // Blended price per 1M assuming a 3:1 input-to-output ratio
+  const blended = (inputPerMillion * 3 + outputPerMillion) / 4;
+  if (blended >= 1.5 || outputPerMillion >= 6.0) return 'flagship';
+  if (blended >= 0.3 || outputPerMillion >= 1.0) return 'mid';
+  return 'small';
+}
 
-  // --- DeepSeek ---
-  {
-    id: 'deepseek:deepseek-v4-pro',
-    provider: 'deepseek',
-    providerName: 'DeepSeek',
-    modelId: 'deepseek-v4-pro',
-    displayName: 'DeepSeek V4 Pro (Off-peak)',
-    tier: 'flagship',
-    inputPerMillion: 0.66,
-    outputPerMillion: 1.98,
-    caching: {
-      supported: true,
-      readMultiplier: 0.0333, // $0.022 / $0.66
-      writeMultiplier: 1.0,
-      cacheHitRatioAssumption: 0.85,
-      ruleSummary: 'Automatic context caching hit rate $0.022/1M off-peak ($0.044 peak).',
-    },
-    batch: {
-      supported: false,
-      stacksWithCaching: false,
-      ruleSummary: 'Dedicated 24-hour Batch API is not offered by DeepSeek; use off-peak scheduling instead.',
-    },
-    qualityByTask: {
-      chat: 3,
-      classification: 3,
-      summarization: 3,
-      code_generation: 3,
-      rag_qa: 2,
-      agentic: 2,
-    },
-    pricingUrl: 'https://api-docs.deepseek.com/quick_start/pricing',
-    evidenceUrl: 'https://api-docs.deepseek.com/quick_start/pricing',
-    evidenceNote: 'Off-peak rates shown. Peak hours (01:00–04:00 & 06:00–10:00 UTC Mon–Fri) are 2× ($1.32 / $3.96 per 1M). Evaluate data-residency requirements.',
-    lastChecked: '2026-12-19',
-  },
-  {
-    id: 'deepseek:deepseek-flash',
-    provider: 'deepseek',
-    providerName: 'DeepSeek',
-    modelId: 'deepseek-flash',
-    displayName: 'DeepSeek Flash (Off-peak)',
-    tier: 'mid',
-    inputPerMillion: 0.15,
-    outputPerMillion: 0.6,
-    caching: {
-      supported: true,
-      readMultiplier: 0.02, // $0.003 / $0.15
-      writeMultiplier: 1.0,
-      cacheHitRatioAssumption: 0.85,
-      ruleSummary: 'Automatic context caching hit rate $0.003/1M off-peak ($0.006 peak).',
-    },
-    batch: {
-      supported: false,
-      stacksWithCaching: false,
-      ruleSummary: 'Dedicated 24-hour Batch API is not offered by DeepSeek.',
-    },
-    qualityByTask: {
-      chat: 2,
-      classification: 2,
-      summarization: 2,
-      code_generation: 2,
-      rag_qa: 2,
-      agentic: 1,
-    },
-    pricingUrl: 'https://api-docs.deepseek.com/quick_start/pricing',
-    evidenceUrl: 'https://api-docs.deepseek.com/quick_start/pricing',
-    evidenceNote: 'Backed by DeepSeek-V4.1-Flash. Peak UTC weekday windows are 2× ($0.30 / $1.20 per 1M). Confirm compliance before switching.',
-    lastChecked: '2026-12-19',
-  },
+function deriveQualityByTask(
+  tier: ModelTier,
+  flags: {
+    supportsTools: boolean;
+    supportsStructuredOutputs: boolean;
+    supportsReasoning: boolean;
+    supportsVision: boolean;
+  }
+): Record<TaskType, QualityRank> {
+  const baseRank: QualityRank = tier === 'flagship' ? 3 : tier === 'mid' ? 2 : 1;
+  const bumpedRank: QualityRank = Math.min(3, baseRank + 1) as QualityRank;
 
-  // --- Groq (Hosted Open-Weight) ---
-  {
-    id: 'groq:openai/gpt-oss-120b',
-    provider: 'groq',
-    providerName: 'Groq (Open-Weight)',
-    modelId: 'openai/gpt-oss-120b',
-    displayName: 'GPT-OSS 120B (Groq)',
-    tier: 'mid',
-    inputPerMillion: 0.15,
-    outputPerMillion: 0.6,
-    caching: {
-      supported: true,
-      readMultiplier: 0.5,
-      writeMultiplier: 1.0,
-      cacheHitRatioAssumption: 0.85,
-      ruleSummary: 'Automatic prompt caching applies 50% off cached input tokens ($0.075/1M).',
-    },
-    batch: {
-      supported: true,
-      discountFraction: 0.5,
-      stacksWithCaching: false,
-      ruleSummary: 'Batch API gives 50% off async jobs, but does NOT stack with prompt caching on Groq.',
-    },
-    qualityByTask: {
-      chat: 2,
-      classification: 2,
-      summarization: 2,
-      code_generation: 2,
-      rag_qa: 2,
-      agentic: 1,
-    },
-    pricingUrl: 'https://groq.com/pricing',
-    evidenceUrl: 'https://console.groq.com/docs/models',
-    evidenceNote: 'Hosted open-weight 120B model with high inference throughput. Verify active list tier in Groq Console.',
-    lastChecked: '2026-12-19',
-  },
-  {
-    id: 'groq:openai/gpt-oss-20b',
-    provider: 'groq',
-    providerName: 'Groq (Open-Weight)',
-    modelId: 'openai/gpt-oss-20b',
-    displayName: 'GPT-OSS 20B (Groq)',
-    tier: 'small',
-    inputPerMillion: 0.075,
-    outputPerMillion: 0.3,
-    caching: {
-      supported: true,
-      readMultiplier: 0.5,
-      writeMultiplier: 1.0,
-      cacheHitRatioAssumption: 0.85,
-      ruleSummary: 'Automatic prompt caching applies 50% off cached input tokens ($0.0375/1M).',
-    },
-    batch: {
-      supported: true,
-      discountFraction: 0.5,
-      stacksWithCaching: false,
-      ruleSummary: 'Batch API gives 50% off async jobs, and does NOT stack with prompt caching on Groq.',
-    },
-    qualityByTask: {
-      chat: 1,
-      classification: 2,
-      summarization: 1,
-      code_generation: 1,
-      rag_qa: 1,
-      agentic: 1,
-    },
-    pricingUrl: 'https://groq.com/pricing',
-    evidenceUrl: 'https://console.groq.com/docs/models',
-    evidenceNote: 'Very low-cost open-weight 20B model for simple classification, routing, and high-speed extraction.',
-    lastChecked: '2026-12-19',
-  },
-  {
-    id: 'groq:qwen/qwen3.8-27b',
-    provider: 'groq',
-    providerName: 'Groq (Open-Weight)',
-    modelId: 'qwen/qwen3.8-27b',
-    displayName: 'Qwen 3.8 27B (Groq Preview)',
-    tier: 'mid',
-    inputPerMillion: 0.8,
-    outputPerMillion: 4.0,
-    caching: {
-      supported: false,
-      ruleSummary: 'Prompt caching not verified for this preview model; treated as unavailable.',
-    },
-    batch: {
-      supported: true,
-      discountFraction: 0.5,
-      stacksWithCaching: false,
-      ruleSummary: 'Batch API cuts standard rates by 50% for async jobs.',
-    },
-    qualityByTask: {
-      chat: 2,
-      classification: 2,
-      summarization: 2,
-      code_generation: 2,
-      rag_qa: 2,
-      agentic: 1,
-    },
-    pricingUrl: 'https://groq.com/pricing',
-    evidenceUrl: 'https://console.groq.com/docs/models',
-    evidenceNote: 'Preview model status on Groq; public pricing may change before general availability.',
-    lastChecked: '2026-12-19',
-    availabilityNote: 'Preview tier',
-  },
-  {
-    id: 'groq:llama-3.3-70b-versatile',
-    provider: 'groq',
-    providerName: 'Groq (Open-Weight)',
-    modelId: 'llama-3.3-70b-versatile',
-    displayName: 'Llama 3.3 70B (Enterprise only)',
-    tier: 'mid',
-    inputPerMillion: null,
-    outputPerMillion: null,
-    caching: {
-      supported: false,
-      ruleSummary: 'Self-serve public pricing unavailable on Groq.',
-    },
-    batch: {
-      supported: true,
-      discountFraction: 0.5,
-      stacksWithCaching: false,
-      ruleSummary: 'Batch API documented at 50% off enterprise on-demand rates.',
-    },
-    qualityByTask: {
-      chat: 2,
-      classification: 2,
-      summarization: 2,
-      code_generation: 2,
-      rag_qa: 2,
-      agentic: 1,
-    },
-    pricingUrl: 'https://groq.com/pricing',
-    evidenceUrl: 'https://console.groq.com/docs/models',
-    evidenceNote: 'Moved to Enterprise / Contact Sales on Groq; self-serve public per-token rate is unavailable.',
-    lastChecked: '2026-12-19',
-    availabilityNote: 'Enterprise / Contact Sales (price unavailable)',
-  },
-];
+  return {
+    chat: baseRank,
+    classification: baseRank >= 2 ? 3 : 2,
+    extraction: flags.supportsStructuredOutputs ? bumpedRank : baseRank,
+    summarization: baseRank,
+    code_generation: baseRank,
+    debugging: flags.supportsReasoning && baseRank >= 2 ? 3 : baseRank,
+    rag_qa: baseRank,
+    agentic: flags.supportsTools ? baseRank : (Math.max(1, baseRank - 1) as QualityRank),
+    reasoning: flags.supportsReasoning ? bumpedRank : (Math.max(1, baseRank - 1) as QualityRank),
+    translation: baseRank >= 2 ? baseRank : 2,
+    content_writing: baseRank,
+    moderation: baseRank >= 2 ? 3 : 2,
+    sql_analytics: flags.supportsReasoning && baseRank >= 2 ? 3 : baseRank,
+    research: baseRank,
+    rewrite_editing: baseRank >= 2 ? baseRank : 2,
+    vision_multimodal: flags.supportsVision ? baseRank : 1,
+  };
+}
+
+/**
+ * Converts live JSON from OpenRouter's public `/api/v1/models` endpoint into
+ * clean, strongly typed TokenGauge catalog entries with real per-token prices,
+ * real prompt-cache read/write prices, and matched `:batch` sibling pricing.
+ */
+export function parseOpenRouterCatalog(
+  rawModels: RawOpenRouterModel[],
+  fetchedAtIso: string
+): ModelCatalogEntry[] {
+  const checkedDate = fetchedAtIso.slice(0, 10);
+
+  // Separate explicit `:batch` variants so we can pair them with their base model
+  const batchByBaseId = new Map<string, RawOpenRouterModel>();
+  for (const m of rawModels) {
+    if (!m.id || m.id.startsWith('~')) continue;
+    if (m.id.endsWith(':batch')) {
+      batchByBaseId.set(m.id.slice(0, -':batch'.length), m);
+    }
+  }
+
+  const results: ModelCatalogEntry[] = [];
+
+  for (const m of rawModels) {
+    if (!m.id || m.id.startsWith('~') || m.id.endsWith(':batch')) continue;
+
+    // Require text output modality so audio/image-only generators don't pollute LLM comparisons
+    const outModalities = m.architecture?.output_modalities ?? ['text'];
+    if (!outModalities.includes('text')) continue;
+
+    const inputPerMillion = toPerMillion(m.pricing?.prompt);
+    const outputPerMillion = toPerMillion(m.pricing?.completion);
+    if (inputPerMillion === null || outputPerMillion === null) continue;
+
+    // Exclude internal zero-cost aliases like openrouter/auto or media placeholders unless `:free`
+    const isFree = m.id.endsWith(':free');
+    if (m.id.startsWith('openrouter/') && inputPerMillion === 0 && outputPerMillion === 0) {
+      continue;
+    }
+
+    const provider = m.id.split('/')[0] ?? 'other';
+    const providerName = formatProviderName(provider);
+    const cleanName = (m.name ?? m.id).replace(/^[^:]+:\s*/, '').trim() || m.id;
+    const contextLength = m.context_length ?? m.top_provider?.context_length ?? 0;
+
+    const inputModalities = m.architecture?.input_modalities ?? ['text'];
+    const params = new Set(m.supported_parameters ?? []);
+    const supportsVision = inputModalities.includes('image');
+    const supportsTools = params.has('tools') || params.has('tool_choice');
+    const supportsStructuredOutputs =
+      params.has('structured_outputs') || params.has('response_format');
+    const supportsReasoning =
+      params.has('reasoning') || params.has('include_reasoning');
+
+    // Real prompt caching pricing from OpenRouter feed
+    const cacheReadPerMillion = toPerMillion(m.pricing?.input_cache_read);
+    const cacheWritePerMillion = toPerMillion(m.pricing?.input_cache_write);
+    let caching: CachingPricing;
+
+    if (cacheReadPerMillion !== null && inputPerMillion > 0 && cacheReadPerMillion < inputPerMillion) {
+      const readMultiplier = cacheReadPerMillion / inputPerMillion;
+      const writeMultiplier =
+        cacheWritePerMillion !== null && cacheWritePerMillion > 0
+          ? cacheWritePerMillion / inputPerMillion
+          : 1.0;
+      const pctOff = Math.round((1 - readMultiplier) * 100);
+      caching = {
+        supported: true,
+        readPerMillion: cacheReadPerMillion,
+        writePerMillion: cacheWritePerMillion ?? undefined,
+        readMultiplier,
+        writeMultiplier,
+        cacheHitRatioAssumption: 0.85,
+        ruleSummary: `Live cache read: $${cacheReadPerMillion.toFixed(4).replace(/\.?0+$/, '')}/1M (${pctOff}% off input)${
+          writeMultiplier > 1
+            ? `; cache write: ${writeMultiplier.toFixed(2).replace(/\.?0+$/, '')}× base input.`
+            : '.'
+        }`,
+      };
+    } else {
+      caching = {
+        supported: false,
+        ruleSummary: 'No prompt-cache discount published in the live feed for this model.',
+      };
+    }
+
+    // Real batch pricing: prefer explicit `:batch` sibling from the live feed, otherwise verified provider policy
+    const batchSibling = batchByBaseId.get(m.id);
+    const policy = VERIFIED_PROVIDER_BATCH_POLICY[provider];
+    let batch: BatchPricing;
+
+    if (batchSibling) {
+      const bIn = toPerMillion(batchSibling.pricing?.prompt);
+      const bOut = toPerMillion(batchSibling.pricing?.completion);
+      if (bIn !== null && bOut !== null && inputPerMillion > 0 && bIn < inputPerMillion) {
+        const discountFraction = 1 - bIn / inputPerMillion;
+        batch = {
+          supported: true,
+          batchInputPerMillion: bIn,
+          batchOutputPerMillion: bOut,
+          discountFraction,
+          stacksWithCaching: policy?.stacksWithCaching ?? true,
+          ruleSummary: `Live :batch variant priced at $${bIn.toFixed(3).replace(/\.?0+$/, '')} in / $${bOut.toFixed(3).replace(/\.?0+$/, '')} out per 1M (${Math.round(discountFraction * 100)}% off).${
+            policy && !policy.stacksWithCaching ? ' Does not stack with caching.' : ''
+          }`,
+        };
+      } else {
+        batch = {
+          supported: false,
+          stacksWithCaching: false,
+          ruleSummary: 'Batch variant listed without an additional discount.',
+        };
+      }
+    } else if (policy?.supported && policy.discountFraction && inputPerMillion > 0) {
+      batch = {
+        supported: true,
+        discountFraction: policy.discountFraction,
+        stacksWithCaching: policy.stacksWithCaching,
+        ruleSummary: policy.note,
+      };
+    } else {
+      batch = {
+        supported: false,
+        stacksWithCaching: false,
+        ruleSummary: policy?.note ?? 'Batch API discount not verified for this provider.',
+      };
+    }
+
+    const tier = deriveTier(inputPerMillion, outputPerMillion);
+    const qualityByTask = deriveQualityByTask(tier, {
+      supportsTools,
+      supportsStructuredOutputs,
+      supportsReasoning,
+      supportsVision,
+    });
+
+    const modelPageUrl = `https://openrouter.ai/${m.id}`;
+
+    results.push({
+      id: m.id,
+      provider,
+      providerName,
+      modelId: m.id,
+      displayName: cleanName,
+      tier,
+      contextLength,
+      maxOutputTokens: m.top_provider?.max_completion_tokens,
+      inputPerMillion,
+      outputPerMillion,
+      isFreeTier: isFree || (inputPerMillion === 0 && outputPerMillion === 0),
+      isOpenWeight: Boolean(m.is_open_weight),
+      supportsVision,
+      supportsTools,
+      supportsStructuredOutputs,
+      supportsReasoning,
+      modality: m.architecture?.modality ?? 'text->text',
+      caching,
+      batch,
+      qualityByTask,
+      pricingUrl: modelPageUrl,
+      evidenceUrl: policy?.url ?? modelPageUrl,
+      evidenceNote: `Live pricing from OpenRouter API (context ${(contextLength / 1000).toFixed(0)}K tokens). Quality tier derived from live price band and declared capabilities (${[
+        supportsTools ? 'tools' : null,
+        supportsStructuredOutputs ? 'structured outputs' : null,
+        supportsReasoning ? 'reasoning' : null,
+        supportsVision ? 'vision' : null,
+      ]
+        .filter(Boolean)
+        .join(', ') || 'standard text'}).`,
+      lastChecked: checkedDate,
+      availabilityNote: isFree ? 'Free-tier endpoint (rate-limited)' : undefined,
+    });
+  }
+
+  return results.sort((a, b) => {
+    const pCmp = a.providerName.localeCompare(b.providerName);
+    if (pCmp !== 0) return pCmp;
+    return (b.outputPerMillion ?? 0) - (a.outputPerMillion ?? 0);
+  });
+}
 
 export function getModelByProviderAndId(
+  catalog: ModelCatalogEntry[],
   provider: ProviderId,
   modelId: string
 ): ModelCatalogEntry | undefined {
-  return MODEL_CATALOG.find(
-    (entry) => entry.provider === provider && entry.modelId === modelId
+  return (
+    catalog.find((entry) => entry.modelId === modelId) ??
+    catalog.find((entry) => entry.provider === provider && entry.modelId.endsWith(`/${modelId}`))
   );
 }
 
-export function getModelsByProvider(provider: ProviderId): ModelCatalogEntry[] {
-  return MODEL_CATALOG.filter((entry) => entry.provider === provider);
+export function getModelsByProvider(
+  catalog: ModelCatalogEntry[],
+  provider: ProviderId
+): ModelCatalogEntry[] {
+  return catalog.filter((entry) => entry.provider === provider);
 }
 
-export function getEffectiveUnitPrices(
-  model: ModelCatalogEntry,
-  avgInputTokens: number
-): { inputPerMillion: number | null; outputPerMillion: number | null; usedHighContextTier: boolean } {
-  if (model.inputPerMillion === null || model.outputPerMillion === null) {
-    return { inputPerMillion: null, outputPerMillion: null, usedHighContextTier: false };
+export function buildProviderList(
+  catalog: ModelCatalogEntry[]
+): Array<{ id: ProviderId; name: string; count: number }> {
+  const counts = new Map<string, { id: string; name: string; count: number }>();
+  for (const m of catalog) {
+    const existing = counts.get(m.provider);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      counts.set(m.provider, { id: m.provider, name: m.providerName, count: 1 });
+    }
   }
-  if (
-    model.highContextTier &&
-    avgInputTokens > model.highContextTier.thresholdInputTokens
-  ) {
-    return {
-      inputPerMillion: model.highContextTier.inputPerMillion,
-      outputPerMillion: model.highContextTier.outputPerMillion,
-      usedHighContextTier: true,
-    };
-  }
-  return {
-    inputPerMillion: model.inputPerMillion,
-    outputPerMillion: model.outputPerMillion,
-    usedHighContextTier: false,
-  };
+  return [...counts.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+}
+
+export function pickDynamicSampleWorkloads(catalog: ModelCatalogEntry[]) {
+  const paid = catalog.filter(
+    (m) => (m.inputPerMillion ?? 0) > 0 && (m.outputPerMillion ?? 0) > 0
+  );
+  const pickFlagship = (provider: string) =>
+    paid
+      .filter((m) => m.provider === provider && m.tier === 'flagship')
+      .sort((a, b) => (a.inputPerMillion ?? 0) - (b.inputPerMillion ?? 0))[0] ??
+    paid.find((m) => m.provider === provider);
+
+  const openai = pickFlagship('openai') ?? paid[0];
+  const anthropic = pickFlagship('anthropic') ?? paid[1] ?? paid[0];
+  const google = pickFlagship('google') ?? paid[2] ?? paid[0];
+
+  const picked = [
+    openai && {
+      id: 'live-sample-chat',
+      name: `Support Assistant (${openai.providerName})`,
+      provider: openai.provider,
+      modelId: openai.modelId,
+      monthlyRequests: 250000,
+      avgInputTokens: 2200,
+      avgOutputTokens: 350,
+      taskType: 'chat' as TaskType,
+      qualityRequirement: 'good_enough' as QualityRequirement,
+      repeatedPrefixPct: 60,
+      batchEligiblePct: 0,
+    },
+    anthropic && {
+      id: 'live-sample-extraction',
+      name: `Document Extraction (${anthropic.providerName})`,
+      provider: anthropic.provider,
+      modelId: anthropic.modelId,
+      monthlyRequests: 300000,
+      avgInputTokens: 1200,
+      avgOutputTokens: 180,
+      taskType: 'extraction' as TaskType,
+      qualityRequirement: 'cheapest_that_works' as QualityRequirement,
+      repeatedPrefixPct: 50,
+      batchEligiblePct: 45,
+    },
+    google && {
+      id: 'live-sample-summaries',
+      name: `Nightly Summaries (${google.providerName})`,
+      provider: google.provider,
+      modelId: google.modelId,
+      monthlyRequests: 100000,
+      avgInputTokens: 4000,
+      avgOutputTokens: 500,
+      taskType: 'summarization' as TaskType,
+      qualityRequirement: 'good_enough' as QualityRequirement,
+      repeatedPrefixPct: 30,
+      batchEligiblePct: 100,
+    },
+  ].filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+  return picked;
 }

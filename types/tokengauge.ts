@@ -1,18 +1,22 @@
-export type ProviderId =
-  | 'openai'
-  | 'anthropic'
-  | 'google'
-  | 'mistral'
-  | 'deepseek'
-  | 'groq';
+export type ProviderId = string;
 
 export type TaskType =
   | 'chat'
   | 'classification'
+  | 'extraction'
   | 'summarization'
   | 'code_generation'
+  | 'debugging'
   | 'rag_qa'
-  | 'agentic';
+  | 'agentic'
+  | 'reasoning'
+  | 'translation'
+  | 'content_writing'
+  | 'moderation'
+  | 'sql_analytics'
+  | 'research'
+  | 'rewrite_editing'
+  | 'vision_multimodal';
 
 export type QualityRequirement =
   | 'must_stay_frontier'
@@ -21,40 +25,45 @@ export type QualityRequirement =
 
 export type ModelTier = 'flagship' | 'mid' | 'small';
 
-export type QualityRank = 1 | 2 | 3; // 1 = Economy/Basic, 2 = Strong/Mid, 3 = Frontier
+export type QualityRank = 1 | 2 | 3; // 1 = Economy, 2 = Mid-tier, 3 = Frontier
 
 export interface CachingPricing {
   supported: boolean;
-  readMultiplier?: number; // fraction of base input price (e.g. 0.5 = 50% off, 0.1 = 90% off)
-  writeMultiplier?: number; // e.g. 1.25 for Anthropic 5-min TTL; omit or 1.0 if automatic/no surcharge
-  cacheHitRatioAssumption?: number; // conservative fraction of repeated prefix actually hitting cache (e.g. 0.85)
+  readPerMillion?: number;
+  writePerMillion?: number;
+  readMultiplier?: number; // fraction of base input price
+  writeMultiplier?: number; // multiplier on base input price (1.0 if no write surcharge)
+  cacheHitRatioAssumption?: number; // conservative fraction of repeated prefix hitting cache
   ruleSummary: string;
 }
 
 export interface BatchPricing {
   supported: boolean;
+  batchInputPerMillion?: number;
+  batchOutputPerMillion?: number;
   discountFraction?: number; // e.g. 0.5 for 50% off
   stacksWithCaching: boolean;
   ruleSummary: string;
 }
 
-export interface HighContextTier {
-  thresholdInputTokens: number;
-  inputPerMillion: number;
-  outputPerMillion: number;
-  note: string;
-}
-
 export interface ModelCatalogEntry {
-  id: string; // e.g. "openai:gpt-4o"
+  id: string; // e.g. "openai/gpt-6.3-astra"
   provider: ProviderId;
   providerName: string;
-  modelId: string;
+  modelId: string; // full slug, e.g. "openai/gpt-6.3-astra"
   displayName: string;
   tier: ModelTier;
-  inputPerMillion: number | null; // null = unavailable / contact sales
+  contextLength: number;
+  maxOutputTokens?: number;
+  inputPerMillion: number | null;
   outputPerMillion: number | null;
-  highContextTier?: HighContextTier;
+  isFreeTier?: boolean;
+  isOpenWeight?: boolean;
+  supportsVision: boolean;
+  supportsTools: boolean;
+  supportsStructuredOutputs: boolean;
+  supportsReasoning: boolean;
+  modality: string;
   caching: CachingPricing;
   batch: BatchPricing;
   qualityByTask: Record<TaskType, QualityRank>;
@@ -63,6 +72,18 @@ export interface ModelCatalogEntry {
   evidenceNote: string;
   lastChecked: string;
   availabilityNote?: string;
+}
+
+export interface LiveCatalogResponse {
+  ok: boolean;
+  source: string;
+  sourceUrl: string;
+  fetchedAt: string;
+  totalModels: number;
+  totalProviders: number;
+  providers: Array<{ id: ProviderId; name: string; count: number }>;
+  models: ModelCatalogEntry[];
+  error?: string;
 }
 
 export interface WorkloadInput {
@@ -103,6 +124,7 @@ export interface ModelAlternativeOption {
   modelId: string;
   tier: ModelTier;
   qualityRank: QualityRank;
+  contextLength: number;
   inputPerMillion: number;
   outputPerMillion: number;
   estimatedMonthlyCost: number;
@@ -149,11 +171,12 @@ export interface WorkloadAnalysis {
 export interface CostReport {
   id: string;
   pricingVersion: string;
+  pricingSourceUrl: string;
   generatedAt: string;
   includeCommittedCapacity: boolean;
   totals: {
     currentMonthlyCost: number;
-    optimizedMonthlyCost: number; // published pricing levers only
+    optimizedMonthlyCost: number;
     optimizedWithCommittedMonthlyCost: number;
     monthlySavings: number;
     annualSavings: number;

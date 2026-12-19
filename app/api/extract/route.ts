@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { extractRequestSchema } from '@/lib/validation/schemas';
 import { extractWorkloadWithGemini } from '@/lib/ai/extract-workload';
+import { fetchLiveCatalog } from '@/lib/models/live-catalog';
 import { checkDailyAiBudget, checkRateLimit } from '@/lib/security/rate-limit';
 
 export const maxDuration = 20;
@@ -51,7 +52,11 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const result = await extractWorkloadWithGemini(parsed.data.description);
+  const liveCatalog = await fetchLiveCatalog();
+  const result = await extractWorkloadWithGemini(
+    parsed.data.description,
+    liveCatalog.models
+  );
   if (!result.ok) {
     const status =
       result.code === 'unconfigured'

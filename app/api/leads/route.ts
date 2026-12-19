@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { leadSubmissionSchema } from '@/lib/validation/schemas';
 import { checkRateLimit } from '@/lib/security/rate-limit';
+import { generateCostReport } from '@/lib/calculations/cost-engine';
+import { fetchLiveCatalog } from '@/lib/models/live-catalog';
 import {
   getPublicReportFromSupabase,
   isSupabaseConfigured,
@@ -20,7 +22,7 @@ export async function POST(req: NextRequest) {
   let body: unknown;
   try {
     const raw = await req.text();
-    if (raw.length > 8000) {
+    if (raw.length > 64000) {
       return NextResponse.json({ ok: false, message: 'Payload is too large.' }, { status: 413 });
     }
     body = JSON.parse(raw);
@@ -58,7 +60,7 @@ export async function POST(req: NextRequest) {
 
   let emailSent = false;
   let emailMessage =
-    'Email delivery is not configured. Copy the shareable report link directly.';
+    'Automated email delivery (Resend) is not configured on this server yet. You can download the .eml file, open it in your email app, or copy the report directly.';
 
   if (isResendConfigured()) {
     const baseUrl =
@@ -73,12 +75,25 @@ export async function POST(req: NextRequest) {
         ? await getPublicReportFromSupabase(parsed.data.reportPublicId)
         : null;
 
+    let reportToEmail = fetched?.report;
+    // If local preview (no Supabase), recalculate live on server from submitted raw workloads
+    if (!reportToEmail && parsed.data.workloads && parsed.data.workloads.length > 0) {
+      const liveCatalog = await fetchLiveCatalog();
+      if (liveCatalog.ok && liveCatalog.models.length > 0) {
+        reportToEmail = generateCostReport(parsed.data.workloads, liveCatalog.models, {
+          includeCommittedCapacity: parsed.data.includeCommittedCapacity,
+          reportId: parsed.data.reportPublicId,
+          pricingVersion: liveCatalog.fetchedAt.slice(0, 10),
+          pricingSourceUrl: liveCatalog.sourceUrl,
+        });
+      }
+    }
+
     const emailResult = await sendReportEmail({
       to: parsed.data.email,
       shareUrl,
-      currentMonthlyCost: fetched?.report.totals.currentMonthlyCost ?? 0,
-      optimizedMonthlyCost: fetched?.report.totals.optimizedMonthlyCost ?? 0,
-      monthlySavings: fetched?.report.totals.monthlySavings ?? 0,
+      report: reportToEmail,
+      includeCommittedCapacity: parsed.data.includeCommittedCapacity,
     });
     emailSent = emailResult.sent;
     emailMessage = emailResult.message;

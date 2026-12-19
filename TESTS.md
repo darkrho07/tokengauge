@@ -1,6 +1,6 @@
 # Tests
 
-Automated unit tests are written with **Vitest** in `tests/tokengauge.test.ts`.
+Automated unit tests are written with **Vitest** in `tests/tokengauge.test.ts`. To keep CI deterministic and offline-safe, tests build a catalog with `parseOpenRouterCatalog(...)` using a realistic fixture matching OpenRouter's `/api/v1/models` schema (the live app itself fetches exclusively from the internet).
 
 ## How to run
 
@@ -10,16 +10,16 @@ npm test
 
 ## Included test cases
 
-1. **Current monthly cost calculation:** Verifies exact input + output token formula for OpenAI `gpt-4o`.
-2. **Model alternative eligibility:** Verifies `must_stay_frontier` never recommends economy models or routing, while `cheapest_that_works` unlocks lower-cost alternatives.
-3. **Caching calculation:** Verifies Anthropic cache-write/read rules produce positive savings only when supported and repeated prefix > 0.
-4. **Batch calculation:** Verifies 24h batch savings apply only to eligible async traffic and are skipped on providers without a Batch API (DeepSeek).
-5. **No double-counting across sequential levers:** Confirms `sum(modelSelection, promptCaching, batchPricing, intelligentRouting) === baseline - optimized`, confirms `trace[i].spendAfter === trace[i+1].spendBefore`, and confirms committed capacity is strictly 20% of remaining post-lever spend.
-6. **Edge cases:** Tests zero requests, unavailable enterprise-only pricing (`groq:llama-3.3-70b-versatile`), out-of-range percentage clamping (`180%`, `-20%`), and high-context pricing tiers (`claude-haiku-5.5` > 100K input tokens).
-7. **AI extraction validation (valid):** Confirms valid structured JSON preserves `null` missing fields and records `inferredFields`.
-8. **AI extraction validation (invalid):** Rejects malformed JSON, invalid enums, and negative numbers; nulls out hallucinated `modelId` values.
-9. **Public report privacy:** Confirms `serializePublicReport` strips `email`, `companyName`, `role`, `spendingBand`, and `leads`.
-
-## End-to-end testing (not yet added)
-
-Playwright end-to-end specs are not yet installed in this repo to keep dependencies minimal for initial setup. Recommended smoke tests to add next: loading `/`, adding/duplicating a workload on `/analyze`, reloading to confirm `localStorage` persistence, and submitting a manual report preview.
+1. **Live catalog parsing & `:batch` pairing:** Filters out non-text outputs and `~` aliases, pairs explicit `:batch` siblings to base models, and parses cache read/write multipliers.
+2. **Non-stacking provider policies:** Confirms AWS Bedrock batch is flagged `stacksWithCaching: false`.
+3. **16 task types:** Confirms `ALL_TASK_TYPES` exposes all 16 workload types.
+4. **Current monthly cost calculation:** Verifies exact input + output token formula.
+5. **Quality eligibility & `:free` exclusion:** Verifies `must_stay_frontier` blocks economy models/routing and `:free` endpoints are never auto-recommended.
+6. **Prompt caching:** Verifies live read/write cache pricing produces positive savings when supported.
+7. **Batch pricing & unsupported provider skip:** Verifies async batch discounts apply when supported and are skipped on DeepSeek.
+8. **No double-counting & non-stacking trace:** Confirms sequential lever math matches total savings, trace steps stay continuous, committed capacity is strictly 20% of remaining post-lever spend, and non-stacking batch/cache rules are reported clearly.
+9. **Capability gating & context overflow:** Verifies `vision_multimodal` requires vision, `agentic` requires tools, `extraction` requires structured outputs, and context overflows emit warnings.
+10. **Safe edge cases:** Tests zero requests, missing catalog models, and percentage clamping (`180%`, `-20%`).
+11. **AI extraction validation (valid & invalid):** Tests dynamic instruction generation with live models + 16 tasks, preserves missing `null` fields, rejects malformed/negative JSON, and clears hallucinated `modelId`s.
+12. **Public report privacy:** Confirms `serializePublicReport` strips `email`, `companyName`, `role`, `spendingBand`, and `leads`.
+13. **XSS-safe email export:** Confirms `buildReportEmailExport` escapes HTML tags, prevents CRLF header injection in `.eml` drafts, and builds valid `mailto:` URLs.

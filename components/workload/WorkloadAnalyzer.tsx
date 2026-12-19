@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useFieldArray, useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -9,30 +9,35 @@ import {
   ArrowRight,
   Copy,
   Plus,
+  RefreshCw,
   RotateCcw,
+  Search,
   Trash2,
 } from 'lucide-react';
 import type {
   ExtractedWorkloadDraft,
+  LiveCatalogResponse,
+  ModelCatalogEntry,
   ProviderId,
   PublicReportPayload,
+  TaskType,
   WorkloadInput,
 } from '@/types/tokengauge';
 import {
-  MODEL_CATALOG,
-  PROVIDER_LABELS,
+  ALL_TASK_TYPES,
   QUALITY_REQUIREMENT_LABELS,
+  TASK_TYPE_DESCRIPTIONS,
   TASK_TYPE_LABELS,
   getModelsByProvider,
+  pickDynamicSampleWorkloads,
 } from '@/lib/models/catalog';
 import { workloadInputSchema } from '@/lib/validation/schemas';
 import { generateCostReport } from '@/lib/calculations/cost-engine';
 import { serializePublicReport } from '@/lib/reports/serialize';
-import { ILLUSTRATIVE_SAMPLE_WORKLOADS, NATURAL_LANGUAGE_EXAMPLE } from '@/lib/sample-data';
 import { formatPerMillion } from '@/lib/pricing/format';
 import { ReportView } from '@/components/reports/ReportView';
 
-const STORAGE_KEY = 'tokengauge_workloads_draft_v1';
+const STORAGE_KEY = 'tokengauge_workloads_draft_v2';
 const LAST_REPORT_KEY = 'tokengauge_last_report_v1';
 
 const formSchema = z.object({
@@ -41,12 +46,24 @@ const formSchema = z.object({
 
 type FormValues = z.infer<typeof formSchema>;
 
-function makeDefaultWorkload(index = 1): WorkloadInput {
+interface WorkloadAnalyzerProps {
+  initialCatalog: LiveCatalogResponse;
+}
+
+function makeDefaultWorkload(
+  catalog: ModelCatalogEntry[],
+  index = 1
+): WorkloadInput {
+  const defaultModel =
+    catalog.find((m) => m.provider === 'openai' && m.tier === 'flagship' && !m.isFreeTier) ??
+    catalog.find((m) => !m.isFreeTier && (m.inputPerMillion ?? 0) > 0) ??
+    catalog[0];
+
   return {
     id: `wl-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     name: `Workload ${index}`,
-    provider: 'openai',
-    modelId: 'gpt-4o',
+    provider: defaultModel?.provider ?? '',
+    modelId: defaultModel?.modelId ?? '',
     monthlyRequests: 100000,
     avgInputTokens: 1500,
     avgOutputTokens: 300,
@@ -57,9 +74,12 @@ function makeDefaultWorkload(index = 1): WorkloadInput {
   };
 }
 
-export function WorkloadAnalyzer() {
+export function WorkloadAnalyzer({ initialCatalog }: WorkloadAnalyzerProps) {
   const router = useRouter();
+  const [catalog, setCatalog] = useState<LiveCatalogResponse>(initialCatalog);
+  const [refreshingCatalog, setRefreshingCatalog] = useState(false);
   const [hydrated, setHydrated] = useState(false);
+  const [modelSearches, setModelSearches] = useState<Record<string, string>>({});
 
   // Natural-language intake state
   const [nlText, setNlText] = useState('');
@@ -75,7 +95,7 @@ export function WorkloadAnalyzer() {
   const form = useForm<FormValues>({
     resolver: zodResolver(formSchema),
     defaultValues: {
-      workloads: [makeDefaultWorkload(1)],
+      workloads: [makeDefaultWorkload(initialCatalog.models, 1)],
     },
     mode: 'onBlur',
   });
@@ -85,14 +105,21 @@ export function WorkloadAnalyzer() {
     name: 'workloads',
   });
 
-  // Restore unfinished form draft from localStorage once on mount
+  const liveExamplePrompt = useMemo(() => {
+    const sample = pickDynamicSampleWorkloads(catalog.models)[0];
+    if (!sample) return 'Describe your model, monthly request volume, average input/output tokens, task type, and whether requests can wait 24 hours.';
+    const model = catalog.models.find((m) => m.modelId === sample.modelId);
+    return `We run a ${TASK_TYPE_LABELS[sample.taskType].toLowerCase()} workload on ${model?.providerName ?? sample.provider} ${model?.displayName ?? sample.modelId} with about ${sample.monthlyRequests.toLocaleString()} requests per month, averaging ${sample.avgInputTokens.toLocaleString()} input tokens and ${sample.avgOutputTokens.toLocaleString()} output tokens. Roughly ${sample.repeatedPrefixPct}% of input is a repeated system prompt. Good enough quality is fine.`;
+  }, [catalog.models]);
+
+  // Restore unfinished form draft from localStorage once on mount (only keeping valid live model IDs or letting user review)
   useEffect(() => {
     try {
       const saved = window.localStorage.getItem(STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved) as unknown;
         const validated = formSchema.safeParse(parsed);
-        if (validated.success) {
+        if (validated.success && validated.data.workloads.length > 0) {
           form.reset(validated.data);
         }
       }
@@ -110,11 +137,31 @@ export function WorkloadAnalyzer() {
       try {
         window.localStorage.setItem(STORAGE_KEY, JSON.stringify(value));
       } catch {
-        // Ignore storage quota issues
+        // Ignore quota errors
       }
     });
     return () => subscription.unsubscribe();
   }, [form, hydrated]);
+
+  async function handleRefreshCatalog() {
+    setRefreshingCatalog(true);
+    try {
+      const res = await fetch('/api/models?refresh=1');
+      const data = (await res.json()) as LiveCatalogResponse;
+      if (res.ok && data.ok && data.models.length > 0) {
+        setCatalog(data);
+        // If form had empty provider/model because initial fetch failed, seed it cleanly
+        const currentRows = form.getValues('workloads');
+        if (currentRows.length === 1 && !currentRows[0].modelId) {
+          form.reset({ workloads: [makeDefaultWorkload(data.models, 1)] });
+        }
+      }
+    } catch {
+      // Leave current catalog visible
+    } finally {
+      setRefreshingCatalog(false);
+    }
+  }
 
   async function handleExtract() {
     if (!nlText.trim()) {
@@ -154,18 +201,21 @@ export function WorkloadAnalyzer() {
 
   function applyExtractedDraft() {
     if (!extractDraft) return;
-    const provider: ProviderId = extractDraft.provider ?? 'openai';
-    const providerModels = getModelsByProvider(provider);
-    const modelId =
-      extractDraft.modelId && providerModels.some((m) => m.modelId === extractDraft.modelId)
-        ? extractDraft.modelId
-        : providerModels[0]?.modelId ?? 'gpt-4o';
+    const matchedModel = extractDraft.modelId
+      ? catalog.models.find((m) => m.modelId === extractDraft.modelId)
+      : undefined;
+    const fallbackProvider: ProviderId =
+      matchedModel?.provider ??
+      extractDraft.provider ??
+      catalog.providers[0]?.id ??
+      'openai';
+    const providerModels = getModelsByProvider(catalog.models, fallbackProvider);
+    const modelId = matchedModel?.modelId ?? providerModels[0]?.modelId ?? '';
 
-    // Never silently invent unknown counts — keep explicit numeric fields as extracted or 0 so user reviews them.
     append({
       id: `wl-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       name: extractDraft.name || 'Extracted workload (review)',
-      provider,
+      provider: fallbackProvider,
       modelId,
       monthlyRequests: extractDraft.monthlyRequests ?? 0,
       avgInputTokens: extractDraft.avgInputTokens ?? 0,
@@ -189,15 +239,19 @@ export function WorkloadAnalyzer() {
   }
 
   function handleLoadSample() {
-    form.reset({ workloads: ILLUSTRATIVE_SAMPLE_WORKLOADS });
-    setActiveReport(null);
+    const liveSample = pickDynamicSampleWorkloads(catalog.models);
+    if (liveSample.length > 0) {
+      form.reset({ workloads: liveSample });
+      setActiveReport(null);
+    }
   }
 
   function handleReset() {
-    form.reset({ workloads: [makeDefaultWorkload(1)] });
+    form.reset({ workloads: [makeDefaultWorkload(catalog.models, 1)] });
     setActiveReport(null);
     setExtractDraft(null);
     setExtractError(null);
+    setModelSearches({});
     try {
       window.localStorage.removeItem(STORAGE_KEY);
     } catch {
@@ -240,10 +294,18 @@ export function WorkloadAnalyzer() {
         return;
       }
 
-      // Deterministic local fallback if server request fails
-      const localReport = generateCostReport(values.workloads, {
+      if (catalog.models.length === 0) {
+        setSubmitError(
+          json.message ?? 'Live model pricing is unavailable right now. Retry refreshing prices.'
+        );
+        return;
+      }
+
+      const localReport = generateCostReport(values.workloads, catalog.models, {
         includeCommittedCapacity: false,
         reportId: 'local-preview',
+        pricingVersion: catalog.fetchedAt.slice(0, 10),
+        pricingSourceUrl: catalog.sourceUrl,
       });
       const localPayload = serializePublicReport({
         publicId: 'local-preview',
@@ -261,10 +323,16 @@ export function WorkloadAnalyzer() {
       setActiveReport(localPayload);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch {
-      setSubmitError('Could not contact server, so we calculated your report locally.');
-      const localReport = generateCostReport(values.workloads, {
+      if (catalog.models.length === 0) {
+        setSubmitError('Could not load live pricing data. Check your connection and try again.');
+        return;
+      }
+      setSubmitError('Could not contact server, so we calculated your report locally using the live pricing feed.');
+      const localReport = generateCostReport(values.workloads, catalog.models, {
         includeCommittedCapacity: false,
         reportId: 'local-preview',
+        pricingVersion: catalog.fetchedAt.slice(0, 10),
+        pricingSourceUrl: catalog.sourceUrl,
       });
       setActiveReport(
         serializePublicReport({
@@ -305,16 +373,28 @@ export function WorkloadAnalyzer() {
             Analyze your LLM workloads
           </h1>
           <p className="mt-1.5 text-sm text-slate-600">
-            Enter workloads manually below or extract a draft from plain English. No sign-in required. Changes auto-save in this browser.
+            {catalog.ok
+              ? `Live catalog loaded: ${catalog.totalModels} models across ${catalog.totalProviders} providers from OpenRouter API (checked ${catalog.fetchedAt.slice(0, 10)}).`
+              : 'Live model pricing feed could not be reached right now.'}
           </p>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleRefreshCatalog}
+            disabled={refreshingCatalog}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2942] whitespace-nowrap"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshingCatalog ? 'animate-spin' : ''}`} />
+            {refreshingCatalog ? 'Refreshing…' : 'Refresh prices'}
+          </button>
           <button
             type="button"
             onClick={handleLoadSample}
-            className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2942] whitespace-nowrap"
+            disabled={!catalog.ok || catalog.models.length === 0}
+            className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2942] whitespace-nowrap"
           >
-            Load example
+            Load live example
           </button>
           <button
             type="button"
@@ -327,6 +407,12 @@ export function WorkloadAnalyzer() {
         </div>
       </div>
 
+      {!catalog.ok && (
+        <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+          {catalog.error ?? 'Unable to fetch live model pricing from the internet.'} Click &ldquo;Refresh prices&rdquo; to retry. We never substitute fabricated hardcoded prices.
+        </div>
+      )}
+
       {/* Optional natural-language intake */}
       <section className="rounded-lg border border-slate-200 bg-white p-6">
         <div className="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:justify-between">
@@ -335,10 +421,10 @@ export function WorkloadAnalyzer() {
           </h2>
           <button
             type="button"
-            onClick={() => setNlText(NATURAL_LANGUAGE_EXAMPLE)}
+            onClick={() => setNlText(liveExamplePrompt)}
             className="text-left text-xs font-medium text-[#0F2942] underline underline-offset-2 hover:text-[#173d61]"
           >
-            Insert example text
+            Insert live example text
           </button>
         </div>
         <p className="mt-1 text-xs text-slate-500">
@@ -350,7 +436,7 @@ export function WorkloadAnalyzer() {
           onChange={(e) => setNlText(e.target.value)}
           rows={3}
           maxLength={2000}
-          placeholder="Example: We run a support chatbot on GPT-4o with 250k requests/month, ~2,200 input tokens and 350 output tokens..."
+          placeholder="Example: We run invoice extraction on Claude or GPT with 100k requests/month, 2,000 input tokens and 250 output tokens..."
           aria-label="Describe your LLM workload in plain English"
           className="mt-3 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0F2942] focus:outline-none focus:ring-2 focus:ring-[#0F2942]/20"
         />
@@ -416,12 +502,12 @@ export function WorkloadAnalyzer() {
             </dl>
             {extractDraft.inferredFields.length > 0 && (
               <p className="text-xs text-slate-600">
-                Inferred fields (please double-check): {extractDraft.inferredFields.join(', ')}.
+                Inferred fields: {extractDraft.inferredFields.join(', ')}.
               </p>
             )}
             {extractDraft.missingFields.length > 0 && (
               <p className="text-xs text-slate-600">
-                Missing fields (set to 0 until you fill them in): {extractDraft.missingFields.join(', ')}.
+                Missing fields (set to 0 until filled in): {extractDraft.missingFields.join(', ')}.
               </p>
             )}
             {extractDraft.notes && (
@@ -439,8 +525,9 @@ export function WorkloadAnalyzer() {
           </h2>
           <button
             type="button"
-            onClick={() => append(makeDefaultWorkload(fields.length + 1))}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2942]"
+            onClick={() => append(makeDefaultWorkload(catalog.models, fields.length + 1))}
+            disabled={catalog.models.length === 0}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2942]"
           >
             <Plus className="h-4 w-4" />
             Add workload
@@ -451,10 +538,27 @@ export function WorkloadAnalyzer() {
           {fields.map((field, index) => {
             const watchedProvider = form.watch(`workloads.${index}.provider`);
             const watchedModelId = form.watch(`workloads.${index}.modelId`);
-            const providerModels = getModelsByProvider(watchedProvider);
-            const selectedModel = MODEL_CATALOG.find(
-              (m) => m.provider === watchedProvider && m.modelId === watchedModelId
-            );
+            const watchedTask = form.watch(`workloads.${index}.taskType`) as TaskType;
+            const searchQuery = (modelSearches[field.id] ?? '').trim().toLowerCase();
+
+            const providerModels = getModelsByProvider(catalog.models, watchedProvider);
+            const filteredModels = searchQuery
+              ? providerModels.filter(
+                  (m) =>
+                    m.displayName.toLowerCase().includes(searchQuery) ||
+                    m.modelId.toLowerCase().includes(searchQuery)
+                )
+              : providerModels;
+
+            // Ensure currently selected model stays visible even while filtering
+            const selectedModel = catalog.models.find((m) => m.modelId === watchedModelId);
+            const dropdownModels =
+              selectedModel &&
+              selectedModel.provider === watchedProvider &&
+              !filteredModels.some((m) => m.modelId === selectedModel.modelId)
+                ? [selectedModel, ...filteredModels]
+                : filteredModels;
+
             const rowErrors = form.formState.errors.workloads?.[index];
 
             return (
@@ -490,7 +594,7 @@ export function WorkloadAnalyzer() {
 
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   {/* Name */}
-                  <div className="sm:col-span-2 lg:col-span-1">
+                  <div>
                     <label
                       htmlFor={`wl-name-${index}`}
                       className="block text-sm font-medium text-slate-700"
@@ -508,59 +612,82 @@ export function WorkloadAnalyzer() {
                     )}
                   </div>
 
-                  {/* Provider */}
+                  {/* Provider (all live providers!) */}
                   <div>
                     <label
                       htmlFor={`wl-provider-${index}`}
                       className="block text-sm font-medium text-slate-700"
                     >
-                      Provider
+                      Provider ({catalog.totalProviders})
                     </label>
                     <select
                       id={`wl-provider-${index}`}
                       {...form.register(`workloads.${index}.provider`, {
                         onChange: (e) => {
                           const nextProvider = e.target.value as ProviderId;
-                          const nextModels = getModelsByProvider(nextProvider);
+                          const nextModels = getModelsByProvider(catalog.models, nextProvider);
                           if (nextModels[0]) {
                             form.setValue(`workloads.${index}.modelId`, nextModels[0].modelId);
                           }
+                          setModelSearches((prev) => ({ ...prev, [field.id]: '' }));
                         },
                       })}
                       className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#0F2942] focus:outline-none focus:ring-2 focus:ring-[#0F2942]/20"
                     >
-                      {(Object.keys(PROVIDER_LABELS) as ProviderId[]).map((p) => (
-                        <option key={p} value={p}>
-                          {PROVIDER_LABELS[p]}
+                      {catalog.providers.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name} ({p.count})
                         </option>
                       ))}
                     </select>
                   </div>
 
-                  {/* Model */}
+                  {/* Model with search */}
                   <div>
                     <label
                       htmlFor={`wl-model-${index}`}
                       className="block text-sm font-medium text-slate-700"
                     >
-                      Model
+                      Model ({providerModels.length})
                     </label>
+                    {providerModels.length > 8 && (
+                      <div className="relative mt-1 mb-1.5">
+                        <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
+                        <input
+                          type="text"
+                          value={modelSearches[field.id] ?? ''}
+                          onChange={(e) =>
+                            setModelSearches((prev) => ({
+                              ...prev,
+                              [field.id]: e.target.value,
+                            }))
+                          }
+                          placeholder="Filter models…"
+                          aria-label={`Filter models for workload ${index + 1}`}
+                          className="block w-full rounded-md border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#0F2942] focus:bg-white focus:outline-none"
+                        />
+                      </div>
+                    )}
                     <select
                       id={`wl-model-${index}`}
                       {...form.register(`workloads.${index}.modelId`)}
                       className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#0F2942] focus:outline-none focus:ring-2 focus:ring-[#0F2942]/20"
                     >
-                      {providerModels.map((m) => (
+                      {dropdownModels.map((m) => (
                         <option key={m.id} value={m.modelId}>
                           {m.displayName}
+                          {m.isFreeTier ? ' (free)' : ''}
                         </option>
                       ))}
                     </select>
                     {selectedModel && (
                       <p className="mt-1 text-xs text-slate-500 font-mono tabular-nums">
-                        {selectedModel.inputPerMillion !== null
-                          ? `${formatPerMillion(selectedModel.inputPerMillion)} in · ${formatPerMillion(selectedModel.outputPerMillion)} out`
-                          : selectedModel.availabilityNote ?? 'Pricing unavailable'}
+                        {formatPerMillion(selectedModel.inputPerMillion)} in · {formatPerMillion(selectedModel.outputPerMillion)} out
+                        {selectedModel.contextLength > 0
+                          ? ` · ${Math.round(selectedModel.contextLength / 1000)}K ctx`
+                          : ''}
+                        {selectedModel.caching.supported ? ' · cache' : ''}
+                        {selectedModel.batch.supported ? ' · batch' : ''}
                       </p>
                     )}
                   </div>
@@ -640,25 +767,28 @@ export function WorkloadAnalyzer() {
                     )}
                   </div>
 
-                  {/* Task type */}
+                  {/* Task type (all 16 options!) */}
                   <div>
                     <label
                       htmlFor={`wl-task-${index}`}
                       className="block text-sm font-medium text-slate-700"
                     >
-                      Task type
+                      Task type ({ALL_TASK_TYPES.length} options)
                     </label>
                     <select
                       id={`wl-task-${index}`}
                       {...form.register(`workloads.${index}.taskType`)}
                       className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#0F2942] focus:outline-none focus:ring-2 focus:ring-[#0F2942]/20"
                     >
-                      {Object.entries(TASK_TYPE_LABELS).map(([val, label]) => (
+                      {ALL_TASK_TYPES.map((val) => (
                         <option key={val} value={val}>
-                          {label}
+                          {TASK_TYPE_LABELS[val]}
                         </option>
                       ))}
                     </select>
+                    <p className="mt-1 text-xs text-slate-500">
+                      {TASK_TYPE_DESCRIPTIONS[watchedTask]}
+                    </p>
                   </div>
 
                   {/* Quality requirement */}
@@ -745,13 +875,19 @@ export function WorkloadAnalyzer() {
           })}
         </div>
 
+        {submitError && (
+          <div role="alert" className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+            {submitError}
+          </div>
+        )}
+
         <div className="flex flex-col gap-3 border-t border-slate-200 pt-6 sm:flex-row sm:items-center sm:justify-between">
           <p className="text-xs text-slate-500">
-            All cost calculations are deterministic and use our verified local catalog. No email required to see your report.
+            Deterministic math using live OpenRouter pricing. No email required to see your report.
           </p>
           <button
             type="submit"
-            disabled={submitting}
+            disabled={submitting || catalog.models.length === 0}
             className="inline-flex items-center justify-center gap-2 rounded-md bg-[#0F2942] px-6 py-2.5 text-sm font-medium text-white hover:bg-[#173d61] disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2942] focus-visible:ring-offset-2 whitespace-nowrap"
           >
             {submitting ? 'Calculating…' : 'Calculate savings'}

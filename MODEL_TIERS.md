@@ -1,23 +1,21 @@
 # Model Tiers & Placement Rationale
 
-Quality ranks used in `lib/models/catalog.ts`:
-- `3` (**Frontier**): Flagship tier suitable for `must_stay_frontier` requirements.
-- `2` (**Mid-tier**): Balanced cost/capability suitable for `good_enough` requirements.
-- `1` (**Economy**): Small or lightweight tier suitable for `cheapest_that_works` requirements.
+Because TokenGauge loads models dynamically from the live OpenRouter catalog, quality ranks are derived transparently in `lib/models/catalog.ts` (`deriveTier` and `deriveQualityByTask`) instead of hardcoded per-model overrides:
 
-These placements reflect official provider tiering and documented intended use cases—not claims that one model is universally "better" than another. Users should always evaluate candidate models against their own production test set.
+- `3` (**Frontier**): Blended 3:1 input/output price >= $1.50/1M or output price >= $6.00/1M.
+- `2` (**Mid-tier**): Blended price >= $0.30/1M or output price >= $1.00/1M.
+- `1` (**Economy**): Lower-cost lightweight models below mid-tier thresholds.
 
-## Provider tier sources
+## Task capability gating & adjustments
 
-- OpenAI models: https://platform.openai.com/docs/models
-- Anthropic pricing & tier descriptions: https://www.anthropic.com/pricing
-- Google Gemini model pricing & tiers: https://ai.google.dev/gemini-api/docs/pricing
-- Mistral AI model pricing & tiers: https://mistral.ai/pricing/
-- DeepSeek API docs: https://api-docs.deepseek.com/quick_start/pricing
-- Groq model catalog: https://console.groq.com/docs/models
+TokenGauge supports **16 task types** (`ALL_TASK_TYPES`): `chat`, `classification`, `extraction`, `summarization`, `code_generation`, `debugging`, `rag_qa`, `agentic`, `reasoning`, `translation`, `content_writing`, `moderation`, `sql_analytics`, `research`, `rewrite_editing`, and `vision_multimodal`.
 
-## Key judgment notes
+- **Hard capability checks** in `lib/calculations/cost-engine.ts`:
+  - `vision_multimodal` requires image input support (`supportsVision`).
+  - `agentic` requires tool/function calling support (`supportsTools`).
+  - `extraction` requires structured-output / JSON schema support (`supportsStructuredOutputs`).
+- **Context window warning:** Workloads whose input + output tokens exceed a model's live `contextLength` trigger an explicit warning.
+- **Free-tier guard:** `:free` endpoints are never auto-selected as production recommendations.
+- **Conservative routing:** Tasks like `reasoning` (5%), `agentic` (10%), `debugging` (10%), and `code_generation` (15%) route far less sync traffic down than `classification` (45%) or `moderation` (45%).
 
-- **Mistral Large 3** is placed conservatively at rank `2` for most tasks (except rank `3` for classification) because newer frontier generations exist; teams migrating from frontier models should run an eval first.
-- **DeepSeek V4 Pro** is placed at rank `3` for chat, classification, summarization, and code generation, and conservatively at rank `2` for RAG/Q&A and agentic loops. Check data-residency policies before routing sensitive workloads.
-- **Small-tier models** (`gpt-4o-mini`, `gpt-4.1-nano`, `claude-haiku-5.5`, `gemini-2.5-flash-lite`, `mistral-small-4`, `ministral-3-8b`, `openai/gpt-oss-20b`) are generally restricted to rank `1` or `2` so they are never recommended when `must_stay_frontier` is selected.
+These placements are transparent heuristics based on live price bands and declared API capabilities—always evaluate candidate models against your own production test set before migrating traffic.

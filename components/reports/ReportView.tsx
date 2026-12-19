@@ -1,12 +1,13 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import {
   Check,
   ChevronDown,
   ChevronUp,
   Copy,
+  Download,
   ExternalLink,
   Mail,
 } from 'lucide-react';
@@ -17,6 +18,7 @@ import {
   TASK_TYPE_LABELS,
 } from '@/lib/models/catalog';
 import { formatCurrency, formatPerMillion } from '@/lib/pricing/format';
+import { buildReportEmailExport } from '@/lib/email/export';
 import { SavingsBreakdownChart } from '@/components/charts/SavingsBreakdownChart';
 
 interface ReportViewProps {
@@ -39,20 +41,36 @@ export function ReportView({
     return first ? { [first]: true } : {};
   });
 
-  // Share & copy link state
   const [copied, setCopied] = useState(false);
+  const [copiedSummary, setCopiedSummary] = useState(false);
+  const [resendConfigured, setResendConfigured] = useState<boolean | null>(null);
 
-  // Optional post-results lead/email capture state
+  // Email & optional lead capture state
   const [email, setEmail] = useState('');
   const [companyName, setCompanyName] = useState('');
   const [role, setRole] = useState('');
   const [spendingBand, setSpendingBand] = useState('');
   const [submittingLead, setSubmittingLead] = useState(false);
   const [leadStatus, setLeadStatus] = useState<{
-    type: 'success' | 'error';
+    type: 'success' | 'info' | 'error';
     message: string;
     detail?: string;
   } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/email-status')
+      .then((r) => r.json())
+      .then((d: { resendConfigured?: boolean }) => {
+        if (active) setResendConfigured(Boolean(d.resendConfigured));
+      })
+      .catch(() => {
+        if (active) setResendConfigured(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const displayedOptimized = includeCommitted
     ? report.totals.optimizedWithCommittedMonthlyCost
@@ -66,18 +84,65 @@ export function ReportView({
   const isLowSavings =
     report.totals.currentMonthlyCost > 0 && displayedMonthlySavings < 50;
 
+  function getShareUrl(): string {
+    if (typeof window === 'undefined') return '';
+    return payload.storageMode === 'supabase' && payload.publicId !== 'local-preview'
+      ? `${window.location.origin}/report/${payload.publicId}`
+      : window.location.href;
+  }
+
   async function handleCopyLink() {
     try {
-      const shareUrl =
-        payload.storageMode === 'supabase' && payload.publicId !== 'local-preview'
-          ? `${window.location.origin}/report/${payload.publicId}`
-          : window.location.href;
-      await navigator.clipboard.writeText(shareUrl);
+      await navigator.clipboard.writeText(getShareUrl());
       setCopied(true);
       setTimeout(() => setCopied(false), 2500);
     } catch {
       setCopied(false);
     }
+  }
+
+  async function handleCopySummary() {
+    try {
+      const built = buildReportEmailExport({
+        report,
+        includeCommitted,
+        shareUrl: getShareUrl(),
+        recipientEmail: email.trim(),
+      });
+      await navigator.clipboard.writeText(built.plainText);
+      setCopiedSummary(true);
+      setTimeout(() => setCopiedSummary(false), 2500);
+    } catch {
+      setCopiedSummary(false);
+    }
+  }
+
+  function handleDownloadEml() {
+    const built = buildReportEmailExport({
+      report,
+      includeCommitted,
+      shareUrl: getShareUrl(),
+      recipientEmail: email.trim(),
+    });
+    const blob = new Blob([built.eml], { type: 'message/rfc822' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `tokengauge-report-${report.pricingVersion}.eml`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  function handleOpenMailClient() {
+    const built = buildReportEmailExport({
+      report,
+      includeCommitted,
+      shareUrl: getShareUrl(),
+      recipientEmail: email.trim(),
+    });
+    window.location.href = built.mailtoUrl;
   }
 
   function toggleWorkload(id: string) {
@@ -99,10 +164,13 @@ export function ReportView({
           companyName: companyName.trim(),
           role: role.trim(),
           spendingBand,
+          includeCommittedCapacity: includeCommitted,
+          workloads: payload.workloadsInput,
         }),
       });
       const json = (await res.json()) as {
         ok?: boolean;
+        emailSent?: boolean;
         message?: string;
         storageMessage?: string;
         emailMessage?: string;
@@ -114,19 +182,21 @@ export function ReportView({
         });
       } else {
         setLeadStatus({
-          type: 'success',
+          type: json.emailSent ? 'success' : 'info',
           message: json.emailMessage ?? 'Request received.',
           detail: json.storageMessage,
         });
-        setEmail('');
-        setCompanyName('');
-        setRole('');
-        setSpendingBand('');
+        if (json.emailSent) {
+          setEmail('');
+          setCompanyName('');
+          setRole('');
+          setSpendingBand('');
+        }
       }
     } catch {
       setLeadStatus({
         type: 'error',
-        message: 'Network error while submitting. You can still copy the report link above.',
+        message: 'Network error while submitting. You can download the .eml report or copy the summary below.',
       });
     } finally {
       setSubmittingLead(false);
@@ -140,17 +210,17 @@ export function ReportView({
         <div>
           <p className="text-sm text-slate-500">
             {isIllustrative
-              ? 'Illustrative sample report · Not based on customer data'
+              ? `Live-priced illustrative scenario · Checked ${payload.pricingVersion}`
               : payload.storageMode === 'supabase'
-                ? `Saved report · ID ${payload.publicId} · Pricing checked ${payload.pricingVersion}`
-                : `Local preview · Pricing checked ${payload.pricingVersion}`}
+                ? `Saved report · ID ${payload.publicId} · Live prices ${payload.pricingVersion}`
+                : `Local preview · Live prices ${payload.pricingVersion}`}
           </p>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900 sm:text-3xl">
             LLM Cost Analysis Report
           </h1>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           {onEditWorkloads ? (
             <button
               type="button"
@@ -167,6 +237,13 @@ export function ReportView({
               Analyze your own
             </Link>
           )}
+          <a
+            href="#email-report"
+            className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2942] whitespace-nowrap"
+          >
+            <Mail className="h-4 w-4" />
+            Email report
+          </a>
           <button
             type="button"
             onClick={handleCopyLink}
@@ -180,7 +257,7 @@ export function ReportView({
 
       {payload.storageMode === 'local_preview' && !isIllustrative && (
         <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">
-          Persistent shareable URLs require optional Supabase configuration. Your full report works locally in this browser, and you can edit or recalculate at any time.
+          Persistent shareable URLs require optional Supabase configuration. Your full report works locally in this browser, and you can email, download, or copy it below.
         </div>
       )}
 
@@ -192,7 +269,7 @@ export function ReportView({
             {formatCurrency(report.totals.currentMonthlyCost)}
           </p>
           <p className="mt-1 text-xs text-slate-500">
-            Estimated baseline from published rates
+            Baseline from live internet pricing
           </p>
         </div>
 
@@ -217,7 +294,7 @@ export function ReportView({
           <p className="mt-1 text-xs text-slate-500">
             {includeCommitted
               ? 'Includes hypothetical 20% committed capacity'
-              : 'Published pricing levers only'}
+              : 'Published live pricing levers only'}
           </p>
         </div>
       </section>
@@ -260,7 +337,7 @@ export function ReportView({
               </p>
             </div>
             <a
-              href="#share-and-email"
+              href="#email-report"
               className="inline-flex shrink-0 items-center justify-center rounded-md bg-[#0F2942] px-4 py-2 text-sm font-medium text-white hover:bg-[#173d61] whitespace-nowrap"
             >
               Request review
@@ -275,7 +352,7 @@ export function ReportView({
             Your current setup is already efficient
           </p>
           <p className="mt-1">
-            Estimated monthly savings are below $50/month under your quality and traffic rules. We do not manufacture extra savings when a defensible lower-cost option does not exist. Automated price-change email alerts are not yet available in this version.
+            Estimated monthly savings are below $50/month under your quality and capability rules. We do not manufacture extra savings when a defensible lower-cost option does not exist.
           </p>
         </div>
       )}
@@ -425,7 +502,6 @@ export function ReportView({
                 </div>
               )}
 
-              {/* Step-by-step trace */}
               {w.trace.length > 0 && (
                 <div>
                   <h4 className="mb-2 text-sm font-medium text-slate-700">
@@ -470,11 +546,10 @@ export function ReportView({
                 </div>
               )}
 
-              {/* Top 3 eligible model options */}
               {w.topAlternatives.length > 0 && (
                 <div>
                   <h4 className="mb-2 text-sm font-medium text-slate-700">
-                    Top eligible models (before caching, batch, and routing)
+                    Top eligible live models (before caching, batch, and routing)
                   </h4>
                   <div className="overflow-x-auto">
                     <table className="w-full min-w-[600px] text-left text-xs">
@@ -484,7 +559,7 @@ export function ReportView({
                           <th className="py-2 px-3 font-medium">Tier</th>
                           <th className="py-2 px-3 font-medium">Price (in / out)</th>
                           <th className="py-2 px-3 font-medium text-right">Est. cost/mo</th>
-                          <th className="py-2 pl-3 font-medium">Trade-off & source</th>
+                          <th className="py-2 pl-3 font-medium">Trade-off & live source</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
@@ -511,7 +586,7 @@ export function ReportView({
                                 rel="noopener noreferrer"
                                 className="inline-flex items-center gap-0.5 text-[#0F2942] underline underline-offset-2"
                               >
-                                Source
+                                Live page
                                 <ExternalLink className="h-3 w-3" />
                               </a>
                             </td>
@@ -548,112 +623,148 @@ export function ReportView({
         </div>
       </section>
 
-      {/* Optional post-results email / lead capture */}
-      {!isIllustrative && (
-        <section
-          id="share-and-email"
-          className="rounded-lg border border-slate-200 bg-white p-6"
-        >
-          <div className="max-w-2xl">
+      {/* Full email delivery & export system */}
+      <section
+        id="email-report"
+        className="rounded-lg border border-slate-200 bg-white p-6"
+      >
+        <div className="max-w-2xl space-y-5">
+          <div>
             <h2 className="text-base font-semibold text-slate-900">
-              Email this report or request a follow-up (optional)
+              Email this report
             </h2>
             <p className="mt-1 text-sm text-slate-500">
-              Email details are stored separately from public report links and are never shown on shared report pages.
+              {resendConfigured === true
+                ? 'Automated delivery is active via Resend. Send a formatted HTML & plain-text copy to your inbox.'
+                : 'Send directly when Resend is configured on the server, or instantly open, download (.eml), or copy the formatted report email below.'}
             </p>
-
-            <form onSubmit={handleLeadSubmit} className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="sm:col-span-2">
-                <label htmlFor="lead-email" className="block text-sm font-medium text-slate-700">
-                  Work email <span className="text-slate-400">(required)</span>
-                </label>
-                <input
-                  id="lead-email"
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@company.com"
-                  className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#0F2942] focus:outline-none focus:ring-2 focus:ring-[#0F2942]/20"
-                />
-              </div>
-
-              <div>
-                <label htmlFor="lead-company" className="block text-sm font-medium text-slate-700">
-                  Company <span className="text-slate-400">(optional)</span>
-                </label>
-                <input
-                  id="lead-company"
-                  type="text"
-                  value={companyName}
-                  onChange={(e) => setCompanyName(e.target.value)}
-                  placeholder="Acme Inc."
-                  className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#0F2942] focus:outline-none focus:ring-2 focus:ring-[#0F2942]/20"
-                />
-              </div>
-
-              <div>
-                <label htmlFor="lead-role" className="block text-sm font-medium text-slate-700">
-                  Role <span className="text-slate-400">(optional)</span>
-                </label>
-                <input
-                  id="lead-role"
-                  type="text"
-                  value={role}
-                  onChange={(e) => setRole(e.target.value)}
-                  placeholder="Founder / Staff Engineer"
-                  className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#0F2942] focus:outline-none focus:ring-2 focus:ring-[#0F2942]/20"
-                />
-              </div>
-
-              <div>
-                <label htmlFor="lead-band" className="block text-sm font-medium text-slate-700">
-                  Monthly LLM spend band <span className="text-slate-400">(optional)</span>
-                </label>
-                <select
-                  id="lead-band"
-                  value={spendingBand}
-                  onChange={(e) => setSpendingBand(e.target.value)}
-                  className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#0F2942] focus:outline-none focus:ring-2 focus:ring-[#0F2942]/20"
-                >
-                  <option value="">Prefer not to say</option>
-                  <option value="under_500">Under $500/mo</option>
-                  <option value="500_to_2500">$500 – $2,500/mo</option>
-                  <option value="2500_to_10000">$2,500 – $10,000/mo</option>
-                  <option value="over_10000">Over $10,000/mo</option>
-                </select>
-              </div>
-
-              <div className="flex items-end">
-                <button
-                  type="submit"
-                  disabled={submittingLead}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-[#0F2942] px-4 py-2 text-sm font-medium text-white hover:bg-[#173d61] disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2942] sm:w-auto"
-                >
-                  <Mail className="h-4 w-4" />
-                  {submittingLead ? 'Sending…' : 'Send report link'}
-                </button>
-              </div>
-            </form>
-
-            {leadStatus && (
-              <div
-                role="status"
-                className={`mt-4 rounded-md border px-4 py-3 text-sm ${
-                  leadStatus.type === 'success'
-                    ? 'border-slate-200 bg-slate-50 text-slate-800'
-                    : 'border-red-200 bg-red-50 text-red-800'
-                }`}
-              >
-                <p>{leadStatus.message}</p>
-                {leadStatus.detail && (
-                  <p className="mt-1 text-xs text-slate-600">{leadStatus.detail}</p>
-                )}
-              </div>
-            )}
           </div>
-        </section>
-      )}
+
+          {/* Direct zero-setup email actions */}
+          <div className="flex flex-wrap items-center gap-2.5 border-b border-slate-100 pb-5">
+            <button
+              type="button"
+              onClick={handleDownloadEml}
+              className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2942]"
+            >
+              <Download className="h-4 w-4" />
+              Download .eml draft
+            </button>
+            <button
+              type="button"
+              onClick={handleOpenMailClient}
+              className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2942]"
+            >
+              <Mail className="h-4 w-4" />
+              Open in email app
+            </button>
+            <button
+              type="button"
+              onClick={handleCopySummary}
+              className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2942]"
+            >
+              {copiedSummary ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+              {copiedSummary ? 'Copied text' : 'Copy formatted text'}
+            </button>
+          </div>
+
+          <form onSubmit={handleLeadSubmit} className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="sm:col-span-2">
+              <label htmlFor="lead-email" className="block text-sm font-medium text-slate-700">
+                Recipient email <span className="text-slate-400">(required)</span>
+              </label>
+              <input
+                id="lead-email"
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@company.com"
+                className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#0F2942] focus:outline-none focus:ring-2 focus:ring-[#0F2942]/20"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="lead-company" className="block text-sm font-medium text-slate-700">
+                Company <span className="text-slate-400">(optional)</span>
+              </label>
+              <input
+                id="lead-company"
+                type="text"
+                value={companyName}
+                onChange={(e) => setCompanyName(e.target.value)}
+                placeholder="Company name"
+                className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#0F2942] focus:outline-none focus:ring-2 focus:ring-[#0F2942]/20"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="lead-role" className="block text-sm font-medium text-slate-700">
+                Role <span className="text-slate-400">(optional)</span>
+              </label>
+              <input
+                id="lead-role"
+                type="text"
+                value={role}
+                onChange={(e) => setRole(e.target.value)}
+                placeholder="Founder / Staff Engineer"
+                className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#0F2942] focus:outline-none focus:ring-2 focus:ring-[#0F2942]/20"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="lead-band" className="block text-sm font-medium text-slate-700">
+                Monthly LLM spend band <span className="text-slate-400">(optional)</span>
+              </label>
+              <select
+                id="lead-band"
+                value={spendingBand}
+                onChange={(e) => setSpendingBand(e.target.value)}
+                className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#0F2942] focus:outline-none focus:ring-2 focus:ring-[#0F2942]/20"
+              >
+                <option value="">Prefer not to say</option>
+                <option value="under_500">Under $500/mo</option>
+                <option value="500_to_2500">$500 – $2,500/mo</option>
+                <option value="2500_to_10000">$2,500 – $10,000/mo</option>
+                <option value="over_10000">Over $10,000/mo</option>
+              </select>
+            </div>
+
+            <div className="flex items-end">
+              <button
+                type="submit"
+                disabled={submittingLead}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-[#0F2942] px-4 py-2 text-sm font-medium text-white hover:bg-[#173d61] disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F2942] sm:w-auto"
+              >
+                <Mail className="h-4 w-4" />
+                {submittingLead ? 'Sending…' : 'Send formatted email'}
+              </button>
+            </div>
+          </form>
+
+          <p className="text-xs text-slate-500">
+            Email details are stored separately from public report links and are never exposed on shared report pages.
+          </p>
+
+          {leadStatus && (
+            <div
+              role="status"
+              className={`rounded-md border px-4 py-3 text-sm ${
+                leadStatus.type === 'success'
+                  ? 'border-[#15803D]/30 bg-[#F0FDF4] text-[#166534]'
+                  : leadStatus.type === 'error'
+                    ? 'border-red-200 bg-red-50 text-red-800'
+                    : 'border-slate-200 bg-slate-50 text-slate-800'
+              }`}
+            >
+              <p>{leadStatus.message}</p>
+              {leadStatus.detail && (
+                <p className="mt-1 text-xs opacity-80">{leadStatus.detail}</p>
+              )}
+            </div>
+          )}
+        </div>
+      </section>
     </div>
   );
 }

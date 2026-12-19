@@ -1,21 +1,28 @@
 import { z } from 'zod';
 
-export const providerIdSchema = z.enum([
-  'openai',
-  'anthropic',
-  'google',
-  'mistral',
-  'deepseek',
-  'groq',
-]);
+export const providerIdSchema = z
+  .string()
+  .trim()
+  .min(1, 'Select a provider')
+  .max(80);
 
 export const taskTypeSchema = z.enum([
   'chat',
   'classification',
+  'extraction',
   'summarization',
   'code_generation',
+  'debugging',
   'rag_qa',
   'agentic',
+  'reasoning',
+  'translation',
+  'content_writing',
+  'moderation',
+  'sql_analytics',
+  'research',
+  'rewrite_editing',
+  'vision_multimodal',
 ]);
 
 export const qualityRequirementSchema = z.enum([
@@ -28,7 +35,7 @@ export const workloadInputSchema = z.object({
   id: z.string().min(1).max(80),
   name: z.string().trim().min(1, 'Give this workload a short name').max(120),
   provider: providerIdSchema,
-  modelId: z.string().min(1, 'Select a model').max(120),
+  modelId: z.string().trim().min(1, 'Select a model').max(160),
   monthlyRequests: z
     .number({ error: 'Enter a valid request count' })
     .finite()
@@ -73,8 +80,8 @@ export const extractRequestSchema = z.object({
 
 export const extractedWorkloadDraftSchema = z.object({
   name: z.string().max(120).nullable().optional(),
-  provider: providerIdSchema.nullable().optional(),
-  modelId: z.string().max(120).nullable().optional(),
+  provider: z.string().max(80).nullable().optional(),
+  modelId: z.string().max(160).nullable().optional(),
   monthlyRequests: z.number().finite().min(0).max(1_000_000_000).nullable().optional(),
   avgInputTokens: z.number().finite().min(0).max(2_000_000).nullable().optional(),
   avgOutputTokens: z.number().finite().min(0).max(200_000).nullable().optional(),
@@ -100,4 +107,6 @@ export const leadSubmissionSchema = z.object({
   spendingBand: z
     .enum(['under_500', '500_to_2500', '2500_to_10000', 'over_10000', ''])
     .optional(),
+  includeCommittedCapacity: z.boolean().optional().default(false),
+  workloads: z.array(workloadInputSchema).max(20).optional(),
 });

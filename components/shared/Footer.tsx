@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { PRICING_VERSION } from '@/lib/models/catalog';
+import { OPENROUTER_MODELS_URL } from '@/lib/models/catalog';
 
 export function Footer() {
   return (
@@ -8,7 +8,16 @@ export function Footer() {
         <div>
           <p className="font-medium text-slate-800">TokenGauge</p>
           <p className="mt-1 text-xs text-slate-500">
-            Pricing catalog last checked {PRICING_VERSION}. Estimates are not guaranteed savings.
+            Live pricing sourced from{' '}
+            <a
+              href={OPENROUTER_MODELS_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline underline-offset-2 hover:text-slate-700"
+            >
+              OpenRouter Models API
+            </a>
+            . Estimates are not guaranteed savings.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-6 text-sm">

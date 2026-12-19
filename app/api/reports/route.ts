@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { saveReportRequestSchema } from '@/lib/validation/schemas';
 import { generateCostReport } from '@/lib/calculations/cost-engine';
+import { fetchLiveCatalog } from '@/lib/models/live-catalog';
 import { serializePublicReport } from '@/lib/reports/serialize';
 import { checkRateLimit } from '@/lib/security/rate-limit';
 import {
@@ -43,11 +44,24 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  // Always recalculate deterministically on the server; never trust client totals.
+  const liveCatalog = await fetchLiveCatalog();
+  if (!liveCatalog.ok || liveCatalog.models.length === 0) {
+    return NextResponse.json(
+      {
+        ok: false,
+        message: liveCatalog.error ?? 'Live model pricing is temporarily unavailable.',
+      },
+      { status: 503 }
+    );
+  }
+
+  // Always recalculate deterministically on the server using live pricing; never trust client totals.
   const publicId = generatePublicReportId();
-  const report = generateCostReport(parsed.data.workloads, {
+  const report = generateCostReport(parsed.data.workloads, liveCatalog.models, {
     includeCommittedCapacity: parsed.data.includeCommittedCapacity,
     reportId: publicId,
+    pricingVersion: liveCatalog.fetchedAt.slice(0, 10),
+    pricingSourceUrl: liveCatalog.sourceUrl,
   });
 
   if (isSupabaseConfigured()) {

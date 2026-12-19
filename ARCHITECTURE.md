@@ -11,14 +11,19 @@ Browser (Next.js App Router)
   └── /report/[id]       Public shared report (Supabase, strictly PII-free)
 
 Server (Next.js API Routes)
-  ├── POST /api/extract  Rate limit + daily cap -> Gemini adapter -> Zod check
-  ├── POST /api/reports  Rate limit -> Deterministic Cost Engine -> optional Supabase
+  ├── GET  /api/models        Cached live OpenRouter catalog (1h TTL; rate-limited ?refresh=1)
+  ├── GET  /api/email-status  Boolean capability check (resendConfigured, supabaseConfigured)
+  ├── POST /api/extract       Rate limit + daily cap -> Gemini adapter -> live-catalog Zod check
+  ├── POST /api/reports       Rate limit -> Deterministic Cost Engine -> optional Supabase
   ├── GET  /api/reports/[id]  Sanitized non-PII lookup from Supabase
-  └── POST /api/leads    Rate limit -> private Supabase `leads` + optional Resend email
+  └── POST /api/leads         Rate limit -> server recalculation -> optional Supabase + Resend HTML/text email
 
 Core Domain (Zero AI Dependency)
-  ├── lib/models/catalog.ts          Verified pricing & quality tiers (2026-12-19)
-  ├── lib/calculations/cost-engine.ts Sequential non-double-counting engine
+  ├── lib/models/live-catalog.ts     Allowlisted HTTPS fetcher (1h memory + Next revalidate cache)
+  ├── lib/models/catalog.ts          OpenRouter parser, :batch pairing, 16 task types, provider batch policies
+  ├── lib/calculations/cost-engine.ts Sequential non-double-counting engine with capability gating
+  ├── lib/email/resend.ts            Escaped HTML + plain-text Resend delivery
+  ├── lib/email/export.ts            Client-safe .eml draft, mailto:, and formatted text export
   └── lib/reports/serialize.ts       Strips email, company, role, and lead data
 ```
 
@@ -26,20 +31,20 @@ Core Domain (Zero AI Dependency)
 
 1. User enters a plain-English description on `/analyze` and clicks **Extract workload**.
 2. `POST /api/extract` validates payload size (`<= 8 KB`), description length (`<= 2,000 chars`), per-IP rate limit (`10/min`), and daily cap (`50/day`).
-3. If `GEMINI_API_KEY` is configured, `lib/ai/extract-workload.ts` calls `ai.interactions.create` (`model: "gemini-helium"`, `store: false`, JSON schema). Otherwise it returns `503` and the user continues manually.
-4. Response JSON is validated with `extractedWorkloadDraftSchema` (Zod). Unknown numbers remain `null`; hallucinated model IDs are nulled out and listed in `missingFields`.
+3. If `GEMINI_API_KEY` is configured, `lib/ai/extract-workload.ts` calls `ai.interactions.create` (`model: "gemini-helium"`, `store: false`, JSON schema) using a live catalog subset. Otherwise it returns `503` and the user continues manually.
+4. Response JSON is validated with `extractedWorkloadDraftSchema` (Zod) and cross-checked against the live catalog. Unknown numbers remain `null`; hallucinated model IDs are nulled out and listed in `missingFields`.
 5. The user reviews and edits the draft inside the multi-workload form (auto-saved to `localStorage`).
-6. Submitting sends raw workloads to `POST /api/reports`. The server **always recalculates totals** deterministically—it never trusts client-calculated dollar figures.
+6. Submitting sends raw workloads to `POST /api/reports`. The server **always recalculates totals** deterministically against the live catalog—it never trusts client-calculated dollar figures.
 7. If Supabase is configured, the report is saved with a random 96-bit `public_id` and redirects to `/report/[id]`. Otherwise it returns a sanitized local preview.
 
 ## Sequential order of operations (no double-counting)
 
 For each workload:
-1. **Baseline:** `((requests * avgInput / 1M) * inputRate) + ((requests * avgOutput / 1M) * outputRate)` (applies high-context tier rules where published, e.g., Claude Haiku 5.5 > 100K tokens).
-2. **Model selection:** Lowest-cost catalog model meeting `MIN_QUALITY_BY_REQUIREMENT[qualityRequirement]` for `taskType`.
-3. **Prompt caching:** Applied only to remaining input cost on the selected model, using `effectiveMult = hitRatio * readMult + (1 - hitRatio) * writeMult` (default conservative `hitRatio = 0.85`). Skipped if unsupported or net-negative.
-4. **Batch pricing:** Applied to the user's `batchEligiblePct` share. Stacks when the provider allows (OpenAI, Anthropic, Google, Mistral); enforces non-stacking comparison on Groq.
-5. **Intelligent routing:** Applied strictly to remaining **synchronous (non-batch)** spend when `selectedModel.tier !== 'small'` and `qualityRequirement !== 'must_stay_frontier'`, using transparent task-specific splits (`10%–40%`).
+1. **Baseline:** `((requests * avgInput / 1M) * inputRate) + ((requests * avgOutput / 1M) * outputRate)` using live token rates; emits a context-window warning if `avgInput + avgOutput > contextLength`.
+2. **Model selection:** Lowest-cost paid (`!isFreeTier`) catalog model meeting `MIN_QUALITY_BY_REQUIREMENT[qualityRequirement]` and hard task capabilities (`vision_multimodal` -> vision, `agentic` -> tools, `extraction` -> structured outputs).
+3. **Prompt caching:** Applied only to remaining input cost on the selected model, using live `input_cache_read` / `input_cache_write` pricing (`hitRatio = 0.85`). Skipped if unsupported or net-negative.
+4. **Batch pricing:** Applied to the user's `batchEligiblePct` share using live `:batch` sibling pricing or verified provider policies. Enforces non-stacking rules for AWS Bedrock, Alibaba Qwen/DashScope, Groq, and Moonshot.
+5. **Intelligent routing:** Applied strictly to remaining **synchronous (non-batch)** spend when `selectedModel.tier !== 'small'` and `qualityRequirement !== 'must_stay_frontier'`, using conservative task-specific splits (`5%–45%` across 16 task types).
 6. **Committed capacity (optional hypothetical 20%):** Calculated strictly as 20% of remaining spend *after* levers 1–4, displayed separately from published list pricing.
 
 ## Stack rationale
