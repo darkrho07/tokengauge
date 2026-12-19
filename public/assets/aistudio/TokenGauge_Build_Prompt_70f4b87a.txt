@@ -1,0 +1,506 @@
+PROJECT BUILD PROMPT — TOKENGAUGE
+Free-tier-first LLM Cost Optimizer
+
+ROLE
+Act as a senior full-stack engineer, SaaS product designer, software architect, and pragmatic technical lead. Build TokenGauge, a polished and genuinely useful web application for analyzing LLM API spending and identifying realistic optimization opportunities.
+
+This is based on a six-day web development assignment. The application must be functional, explainable, secure, and maintainable. Do not create a static mockup or a generic admin dashboard.
+
+IMPORTANT COST CONSTRAINT
+Use only tools, services, libraries, and hosting options that can be used at zero cost for this student project. Do not require a paid subscription, paid domain, paid database, or paid API to run the core application. Prefer open-source libraries and free tiers. Free tiers have quotas and can change: document their current limits and provide a graceful fallback when a quota is reached.
+
+The core manual workload entry, cost calculations, recommendations based on the local catalog, report preview, and tests must work without any API key or paid service. AI extraction and email delivery are optional enhancements that must fail gracefully when unavailable.
+
+PROJECT IDENTITY
+Name: TokenGauge
+Tagline: Understand your LLM spend. Find where to save.
+Product category: LLM API cost analysis and optimization.
+Do not use the fictional company name Meterline as the product name. The assignment describes Meterline as fictional; TokenGauge is the independent product identity for this implementation.
+
+1. PRODUCT GOAL
+
+Build a free web application for developers, founders, and engineering teams. It should help users:
+
+- Describe their LLM workloads in plain English or enter them manually.
+- Record provider, model, request volume, input/output token volume, task type, quality requirement, repeated-prefix share, and batch-eligible traffic.
+- Understand estimated current monthly API costs.
+- Compare eligible alternative models.
+- Estimate savings from model selection, prompt caching, batch pricing, routing, and a clearly labelled 20% committed-capacity assumption.
+- Review a transparent report and optionally save/share it.
+- Understand the assumptions and sources behind every estimate.
+
+No login is required for the calculator. Do not ask for an email before showing results.
+
+2. FREE-FIRST TECHNOLOGY STACK
+
+Use this stack unless a genuine compatibility issue requires a documented alternative:
+
+Frontend and application:
+- Next.js App Router
+- React
+- TypeScript strict mode
+- Tailwind CSS
+- shadcn/ui components where useful
+- Lucide React icons
+- Recharts for charts
+
+Forms and validation:
+- React Hook Form
+- Zod
+
+Database and persistence:
+- Supabase PostgreSQL free tier for saved reports and leads.
+- Use browser localStorage for unfinished anonymous form state.
+- The calculator must also work when Supabase environment variables are absent.
+- Never expose the Supabase service-role key in browser code.
+
+AI:
+- Use Google Gemini API only as an optional natural-language extraction provider if a currently available free tier is suitable.
+- Keep the AI provider behind a server-side adapter so it can be changed later.
+- Do not assume free API access is unlimited or permanent.
+- If no API key is configured, the quota is exhausted, the request fails, or the output is invalid, show a clear message and let the user continue with the manual form.
+- Never use AI for cost calculations or financial recommendations.
+
+Email:
+- Resend free tier may be used as an optional integration for report emails, subject to its current limits and terms.
+- If unavailable or unconfigured, saving the report must still work and the UI must show the shareable link for the user to copy.
+- Do not claim an email was sent unless the provider confirms success.
+
+Hosting and development:
+- Vercel Hobby free tier for a personal/student demo, or another compatible free hosting option.
+- GitHub public repository and GitHub Actions for CI.
+- Use the free provider subdomain; do not require a custom domain.
+- Vitest for unit tests.
+- Playwright for end-to-end tests.
+
+Do not add paid dependencies such as paid analytics, paid authentication, paid AI APIs, or paid monitoring. Prefer built-in functionality and open-source packages.
+
+3. VISUAL DESIGN
+
+Create a minimal, professional B2B SaaS interface.
+
+Visual direction:
+- White or very light neutral background.
+- Deep navy or muted teal as the primary color.
+- Subtle green only for positive savings.
+- Geist Sans or Inter typography.
+- Clear hierarchy, readable font sizes, generous whitespace.
+- Thin neutral borders and restrained shadows.
+- Consistent spacing and alignment.
+- Lucide outline icons.
+- Simple charts with readable labels and legends.
+
+Avoid:
+- Excessive gradients, glow, glassmorphism, and animation.
+- Dense dashboards and unnecessary sidebars.
+- Too many cards or decorative elements.
+- Tiny text, jargon-heavy labels, and unexplained metrics.
+- Fake testimonials, fake customer logos, or fabricated social proof.
+
+Make the interface responsive and accessible. Provide clear focus states, keyboard navigation, labels, useful error messages, and loading/empty/success states. Explain technical terms briefly in plain English.
+
+4. REQUIRED USER JOURNEY
+
+A. Landing page (/)
+- Simple navigation and TokenGauge branding.
+- Clear headline: “Understand your LLM spend. Find where to save.”
+- Short explanation and primary CTA: “Analyze my costs”.
+- Brief how-it-works section.
+- Feature explanations for model alternatives, caching, batching, and routing.
+- Clearly labelled illustrative sample report.
+- FAQ and footer.
+- Do not use fake social proof.
+
+B. Workload input (/analyze)
+Offer two input methods:
+
+Natural-language intake:
+- A textarea with a realistic example.
+- An “Extract workload” action.
+- Explain that extracted values must be reviewed.
+- Show extracted values in editable fields.
+- Mark inferred values and never silently invent unknown token counts or usage volumes.
+
+Manual workload form:
+- Support multiple workload entries.
+- Provider and model.
+- Requests per month.
+- Average input tokens per request.
+- Average output tokens per request.
+- Task type: chat, classification/extraction, summarization, code generation, RAG/Q&A, agentic/multi-step.
+- Quality requirement: must stay frontier, good enough is fine, cheapest that works.
+- Percentage of input that is a repeated prefix.
+- Percentage of requests that can wait up to 24 hours.
+- Add, edit, duplicate, and remove entries.
+- Persist unfinished form state across reloads using localStorage.
+- Include reset and validation.
+
+Support at least these providers in the catalog:
+- OpenAI
+- Anthropic
+- Google Gemini
+- Mistral
+- DeepSeek
+- One hosted open-weight provider such as Groq or Together
+
+Include flagship, mid-tier, and smaller model options where reliable data is available. Do not invent model availability, model quality, or prices. Add a last-verified date and official source URL to every pricing entry. If an entry cannot be verified, label it unavailable or omit it.
+
+C. AI extraction
+- Implement a server-side endpoint.
+- Use structured JSON output where supported.
+- Validate the response with Zod.
+- Return explicit fields and an inferred-fields list.
+- Treat missing values as unknown rather than fabricated.
+- Enforce a maximum input length and request timeout.
+- Add a configurable daily request/spend budget and conservative rate limit.
+- Keep all secrets server-side.
+- If AI is unavailable, the manual form remains fully usable.
+- Store the full prompt and output schema in PROMPTS.md.
+
+D. Results page (/report/[id] or local preview)
+Show three prominent headline metrics:
+- Current monthly spend.
+- Optimized monthly spend.
+- Potential annual savings.
+
+Also show:
+- Monthly savings.
+- Per-workload current model, current cost, recommended model, optimized cost, estimated savings, and one-sentence reason.
+- Top three eligible model options per workload where sufficient source data exists.
+- Price, quality tier, estimated cost, and trade-off.
+- A chart showing the contribution of model downgrade, caching, batch, and routing.
+- Assumptions and limitations.
+- Clear distinction between estimates and guaranteed savings.
+
+If estimated savings exceed $1,000/month, show a prominent but honest consultation CTA explaining that the assignment's committed-capacity assumption may be relevant.
+
+If savings are below $50/month or the stack is already efficient, say so honestly. Offer a price-change alert signup only if that feature is actually implemented; otherwise explain that it is not yet available. Never manufacture savings.
+
+E. Save and share
+- Save reports in Supabase when configured.
+- Give each saved report a unique, hard-to-guess public ID.
+- Public report pages must exclude email, company name, and all private lead details.
+- Provide a copy-link action.
+- Generate Open Graph and Twitter/X metadata and a dynamic share image if supported by the free deployment setup.
+- If database configuration is missing, provide a usable local report preview and explain that persistent sharing needs configuration.
+
+F. Lead capture and email
+- Ask for email only after results are visible.
+- Email required; company, role, and spend band optional.
+- Validate on the server.
+- Store leads separately from public report data.
+- Use an optional free-tier transactional email integration.
+- If email is unavailable, do not block report saving or link copying.
+- Add rate limiting and basic abuse protection.
+
+5. DETERMINISTIC COST ENGINE
+
+Implement the cost engine as an independent, strongly typed TypeScript module with no AI dependency.
+
+For each workload, calculate:
+
+Current monthly input cost:
+(monthly requests × average input tokens / 1,000,000) × input price per million tokens.
+
+Current monthly output cost:
+(monthly requests × average output tokens / 1,000,000) × output price per million tokens.
+
+Current monthly total:
+input cost + output cost, with any provider-specific pricing rules represented explicitly.
+
+Optimization levers:
+1. Model downgrade or alternative selection.
+2. Prompt caching.
+3. Batch pricing.
+4. Intelligent routing.
+5. Committed capacity using the assignment's assumed flat 20% discount.
+
+Important calculation rules:
+- Apply optimizations sequentially to remaining eligible spend.
+- Never add independent savings calculated from the same original spend.
+- Do not apply caching unless the model supports it and repeated-prefix traffic is eligible.
+- Use provider-specific cache write/read prices and rules where verified.
+- Apply batch discounts only to eligible traffic and supported models.
+- Make routing split assumptions visible and explain why the split was chosen.
+- Never recommend a model that violates the user's quality requirement.
+- Preserve the existing model if no defensible alternative exists.
+- Do not apply incompatible discounts together.
+- Clearly distinguish published provider pricing from the hypothetical 20% committed-capacity assumption.
+- Show unavailable pricing features as unavailable, not zero-cost.
+- Keep rounding for display separate from internal calculations.
+- Include a detailed per-lever calculation trace for explainability.
+
+Document the order of operations and assumptions in ARCHITECTURE.md.
+
+6. MODEL CATALOG AND EVIDENCE
+
+Maintain a centralized model catalog, separate from calculation logic.
+
+Each record should include:
+- Provider and model ID.
+- Display name and model tier.
+- Input/output price per million tokens.
+- Cache write/read prices and rules, where supported.
+- Batch price/rules, where supported.
+- Quality tier per task type.
+- Official pricing URL.
+- Benchmark, leaderboard, or provider documentation URL supporting quality placement.
+- Last checked date.
+- Any uncertainty or judgment note.
+
+Do not use unsupported statements such as “model X is better”. Explain trade-offs and cite evidence.
+
+Create:
+- PRICING_SOURCES.md
+- MODEL_TIERS.md
+
+Never fabricate source URLs, benchmark results, or checked dates. If research cannot verify a value, leave it unavailable and document the limitation.
+
+7. DATABASE
+
+Use Supabase PostgreSQL only for optional persistence.
+
+Suggested tables:
+
+reports:
+- id
+- public_id
+- created_at
+- report_data
+- current_monthly_cost
+- optimized_monthly_cost
+- monthly_savings
+- annual_savings
+- pricing_version
+
+workloads:
+- id
+- report_id
+- provider
+- model
+- task_type
+- request_volume
+- input_tokens
+- output_tokens
+- configuration
+
+leads:
+- id
+- report_id
+- email
+- company_name
+- role
+- spending_band
+- created_at
+
+model_catalog:
+- id
+- provider
+- model_name
+- pricing_data
+- quality_tiers
+- sources
+- verified_at
+
+Add suitable constraints, indexes, timestamps, and Row Level Security. Keep lead information separate from public report data. Never trust client-supplied totals; recalculate on the server before persistence.
+
+8. SECURITY AND FREE-TIER LIMITS
+
+- No secrets in the repository or client bundle.
+- Validate all requests with Zod.
+- Enforce maximum request size and AI input length.
+- Add IP-based rate limiting where possible.
+- Enforce a hard daily AI budget or conservative request cap.
+- Handle provider quota exhaustion and timeouts.
+- Provide manual fallback.
+- Prevent public report access from revealing lead information.
+- Do not expose Supabase service-role credentials.
+- Do not make claims of unlimited free usage.
+- Document the limitations and what happens when a free quota is exhausted.
+
+If an external free service is not configured, the app must still start and its core calculator must still work.
+
+9. TESTING
+
+Use Vitest and Playwright.
+
+Create at least eight meaningful automated tests, including:
+
+Cost engine:
+1. Current monthly cost calculation.
+2. Model alternative eligibility.
+3. Caching calculation.
+4. Batch calculation.
+5. No double-counting across optimization levers.
+
+AI validation:
+6. Valid structured output accepted.
+7. Invalid structured output rejected safely.
+
+Privacy:
+8. Public report serialization excludes email and company contact details.
+
+Also test edge cases such as zero requests, missing prices, unsupported caching, invalid percentages, and no eligible alternative.
+
+10. PROJECT STRUCTURE
+
+Use a clean structure similar to:
+
+app/
+  page.tsx
+  analyze/page.tsx
+  report/[id]/page.tsx
+  api/
+    extract/route.ts
+    reports/route.ts
+    leads/route.ts
+
+components/
+  landing/
+  workload/
+  reports/
+  charts/
+  shared/
+  ui/
+
+lib/
+  ai/
+  calculations/
+  models/
+  pricing/
+  supabase/
+  validation/
+  security/
+  email/
+
+types/
+hooks/
+tests/
+public/
+
+Adjust the structure when it improves clarity, but avoid unnecessary abstraction.
+
+11. REQUIRED DOCUMENTATION
+
+Create these files at the repository root:
+
+- README.md
+- ARCHITECTURE.md
+- BUILD_LOG.md
+- RETRO.md
+- TESTS.md
+- PRICING_SOURCES.md
+- MODEL_TIERS.md
+- PROMPTS.md
+- GTM.md
+- UNIT_ECONOMICS.md
+- CUSTOMER_CONVERSATIONS.md
+- LANDING_COPY.md
+- METRICS.md
+- .github/workflows/ci.yml
+
+Follow the original assignment's exact requirements and formats.
+
+Important honesty rules:
+- Do not invent customer interviews, names, quotes, or company details.
+- Do not fabricate build-log entries or claim work was done on days it was not.
+- Do not invent retrospective experiences.
+- Create clearly labelled templates/placeholders for information that must be supplied from real work.
+- Explain free-tier assumptions and limitations.
+- Include real sources for pricing and model-quality claims.
+
+README.md must include:
+- A 2–3 sentence product description.
+- At least three screenshots and a demo video link when available.
+- Quick start instructions.
+- Environment variables.
+- Five meaningful technical trade-offs.
+- Deployed URL when available.
+
+ARCHITECTURE.md must include:
+- System diagram.
+- Data flow from natural-language input to final report.
+- Stack rationale.
+- AI cost and latency limits.
+- How the system could scale to 10,000 reports/day.
+
+BUILD_LOG.md must use the assignment's required six-day entry format. Do not pre-fill fictional progress.
+
+RETRO.md must contain the five required reflection questions as prompts/placeholders until real experience is available.
+
+TESTS.md must list every actual automated test and how to run it.
+
+GTM.md, UNIT_ECONOMICS.md, and METRICS.md must follow the original assignment's requested word counts and topics. Use labelled assumptions for business calculations.
+
+12. ENVIRONMENT VARIABLES
+
+Create .env.example with variable names only:
+
+NEXT_PUBLIC_SUPABASE_URL=
+NEXT_PUBLIC_SUPABASE_ANON_KEY=
+SUPABASE_SERVICE_ROLE_KEY=
+GEMINI_API_KEY=
+RESEND_API_KEY=
+UPSTASH_REDIS_REST_URL=
+UPSTASH_REDIS_REST_TOKEN=
+
+Only use variables for integrations actually implemented. Do not require all variables to run the core app. Explain which features work without each integration.
+
+13. IMPLEMENTATION ORDER
+
+Build incrementally and keep the app runnable after each phase.
+
+Phase 1:
+- Initialize Next.js and TypeScript.
+- Set up design system.
+- Build landing page and responsive workload form.
+- Add localStorage persistence.
+
+Phase 2:
+- Create model catalog structure.
+- Implement deterministic cost engine.
+- Add unit tests before building the full results UI.
+
+Phase 3:
+- Build AI extraction adapter and Zod validation.
+- Add review/edit flow and manual fallback.
+
+Phase 4:
+- Build results page, model comparison, savings chart, and explanations.
+
+Phase 5:
+- Add optional Supabase persistence, public report URLs, lead capture, and email integration.
+
+Phase 6:
+- Add abuse protection, CI, accessibility checks, performance improvements, documentation, and deployment.
+
+Do not generate the entire application as one unreviewed code dump. Implement a phase, run checks, fix issues, and continue. Do not claim a command or test passed unless it was actually run.
+
+14. ACCEPTANCE CRITERIA
+
+The project is complete only when:
+
+- The app starts locally using documented instructions.
+- The landing page and workload form work on mobile and desktop.
+- Multiple workloads can be added and edited.
+- Form state survives reloads.
+- Manual calculations work without external API keys.
+- AI extraction works when configured and falls back safely when unavailable.
+- All AI output is reviewed before calculation.
+- Costs and recommendations are deterministic and explainable.
+- Optimization levers do not double-count savings.
+- Results show all required headline metrics and breakdowns.
+- Public reports do not reveal private lead data.
+- Optional integrations fail gracefully.
+- Automated tests pass.
+- CI runs lint, type-check, and tests.
+- Documentation reflects the actual implementation.
+- No fake customer evidence or fabricated development history is included.
+
+FINAL PRODUCT PRINCIPLE
+
+Make complex LLM cost analysis feel simple.
+
+A founder or developer should be able to understand what they currently spend, what could be optimized, why a recommendation is being made, and how the estimate was calculated—without needing to be an expert in model pricing.
+
+Build TokenGauge as a clean, trustworthy, free-to-use product rather than a flashy demo.
